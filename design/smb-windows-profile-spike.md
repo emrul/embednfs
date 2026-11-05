@@ -280,6 +280,15 @@ As far as is known (to confirm here):
 - DPAPI master keys live in `AppData\Roaming\Microsoft\Protect\<SID>`.
 - Each master key is protected by a key derived from the user's password and
   SID.
+- **A password change made through Windows is safe.** Windows re-protects the
+  master keys under the new password and appends the old one to the profile's
+  `CREDHIST` file (`AppData\Roaming\Microsoft\Protect\CREDHIST`). That file
+  roams with the profile, so older secrets still decrypt.
+- **An admin password reset is not safe.** For example, `net user alice
+  <newpw>` or the Local Users and Groups snap-in. A reset skips that path, so
+  the master keys stay protected under the old password.
+- Creating the account fresh on another machine with a password counts as a
+  reset as far as DPAPI is concerned.
 - Local accounts have no recovery key on a domain controller.
 
 If a secret does not decrypt on the next machine, the user loses:
@@ -293,9 +302,14 @@ If a secret does not decrypt on the next machine, the user loses:
    - save a site password in Edge and sign into a site;
    - protect a test blob with `ProtectedData.Protect` (`CurrentUser` scope).
 2. Move the profile to VM-B as in Step 5, then check each secret:
-   - **same-SID mode, same password:** expected to decrypt;
-   - **same-SID mode, different password:** to measure;
-   - **new-SID mode:** expected to fail.
+
+   | Mode | How `alice` is set up on VM-B | Expected |
+   |---|---|---|
+   | Same SID | Created with her current password | Decrypts |
+   | Same SID, after a change | On VM-A she first changes her password with Ctrl+Alt+Del → Change a password, adds a new secret, and logs off. VM-B gets the *new* password. | Old and new secrets both decrypt, via `CREDHIST` |
+   | Same SID, stale password | Created with her password from *before* the change above | Fails. This is what an outdated password in portal looks like. |
+   | Same SID, after a reset | On VM-A an admin resets her password before logoff. VM-B gets the reset password. | Fails. This confirms that a reset loses secrets. |
+   | New SID | Any password | Fails |
 3. **New-SID mode:** research and, if practical, test re-wrapping the master
    keys at logon. This means decrypting with the old SID plus the known
    password, then re-encrypting for the new SID. Record which tools or format
@@ -309,13 +323,26 @@ If a secret does not decrypt on the next machine, the user loses:
    These become profile exclusions.
 
 **Design consequence to confirm:** a stable SID alone is probably not enough.
-The person's Windows password must also be the same on every machine, held by
-portal and set when the account is provisioned. If the password changes, DPAPI
-handles it only through Windows' own password-change path (its `CREDHIST` file).
 
-**Exit:** a table of each secret type against each mode, showing whether it
-survives the move, plus the provisioning rules (SID, password) that roaming
-DPAPI requires.
+- On each new machine, the account must be created with the user's *current*
+  password. The password does not have to stay fixed. Users can change it as
+  often as they like, provided:
+  - it is changed, not reset;
+  - the new value reaches whatever provisions the next machine.
+- Portal therefore has to know each user's current Windows password. Two
+  possible ways to do that:
+  - Portal manages it as a secret the user never sees, which is the likely case
+    with OIDC sign-in. Changes then happen only through portal.
+  - Users change it themselves. Portal then learns the new value either from a
+    password-change notification package in LSASS (Microsoft-signed under LSA
+    protection, as with S4 in Step 4) or by routing changes through portal.
+
+  Record which of these the spike's findings favour. This is a product decision,
+  not a spike result.
+
+**Exit:** a table of each secret type against each row above, showing whether it
+survives the move. Also the provisioning rules (SID, current password, change
+versus reset) that roaming DPAPI requires.
 
 ## Step 7: Crash During a Session
 
