@@ -250,3 +250,44 @@ remain outside this result.
 OCI reported both disposable instances and their boot volumes terminated.
 The three existing rdpAuth instances were stopped. The shared n5 desktop was
 unused.
+
+### Publishing both hives while the user is active
+
+On n5 (Windows build 26300.10075), a disposable standard user ran a Windows
+OpenSSH session with both profile hives loaded. It wrote a marker into each
+hive and continued updating a registry value approximately every 100 ms. An
+administrator flushed the two loaded roots, took one local volume snapshot,
+copied both families into fresh staging, and released the snapshot. Windows
+loaded the staged families under temporary registry keys. The harness checked
+the markers and exported standalone hives from those keys.
+
+A second machine received the resulting archive, verified its SHA-256, flushed
+it to local storage, and atomically renamed it before the live writer was
+released. The source user then overwrote both markers. The harness transferred
+the published archive back and applied the previously tested SID translation
+to a fresh destination profile. The second standard user signed in over SSH,
+read the captured value from both hives, and wrote a new value to each.
+
+| Final successful run | Measurement |
+| --- | ---: |
+| Flush both hive roots | 14 ms |
+| Create snapshot | 1,186 ms |
+| Snapshot creation plus staging 2,646,016 bytes | 1,314 ms |
+| Elapsed from start of snapshot creation through validation and export | 1,552 ms |
+| Capture invocation through publication on the second machine | 3.68 s |
+| Published archive | 194,560 bytes |
+| Interval between foreground writes, including the 100 ms sleep | 111 ms median, 335 ms maximum across 85 intervals |
+
+An initial unflushed snapshot lacked an expected marker. A retry that reused
+the staging directory also failed validation. The successful final run used
+explicit flushes, fresh staging, and no preliminary registry export. These
+measurements cover one small profile and include scheduling overhead in the
+foreground intervals. They do not establish a production cadence, tail latency
+under load, or replay of a demonstrably dirty hive. The separate-machine
+publication used a filesystem fixture. Production object-store publication and
+lease enforcement remain Portal-sync responsibilities.
+
+The run used no OCI hosts. The harness released the shadows and removed both
+disposable accounts, their SSH keys, and the staged archives. Windows retained
+the two test profiles after their sessions exited. A cleanup task scoped to
+their recorded SIDs is scheduled for n5's next normal startup.

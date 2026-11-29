@@ -17,7 +17,7 @@ this spike uses an existing SMB server and writes no embednfs code.
 
 | Part of the profile | Where it lives | Synced by |
 |---|---|---|
-| Profile core: `NTUSER.DAT`, `UsrClass.dat`, `AppData\Local`, anything that requires a local path | Real local NTFS under `C:\Users\<user>` | portal-sync local-path sync. The hive is restored before logon and captured after logoff, because it is locked during the session. |
+| Profile core: `NTUSER.DAT`, `UsrClass.dat`, `AppData\Local`, anything that requires a local path | Real local NTFS under `C:\Users\<user>` | portal-sync local-path sync. Restore both hives before logon. Publish checkpoints during the session and take a final capture after the hives unload (Step 7). |
 | User data: Documents, Desktop, Pictures, Downloads and possibly `AppData\Roaming` | Redirected to `\\<loopback>\<share>\<user>\...` | `embednfs-smb` over `PortalVfs` in the real build. In this spike, a stand-in server. |
 
 ### Options this rules in or out
@@ -343,27 +343,47 @@ If a secret does not decrypt on the next machine, the user loses:
 survives the move. Also the provisioning rules (SID, current password, change
 versus reset) that roaming DPAPI requires.
 
-## Step 7: Crash During a Session
+## Step 7: Registry checkpoints during an active session
 
-This tests only what Windows leaves on disk. The fenced-lease behaviour is
-portal-sync's (Aster), and this step only supplies its inputs.
+A replacement desktop restores the newest complete checkpoint published by the
+authorized profile writer. Its recovery point is the snapshot time. Standard
+FSLogix also persists profile changes during a session, through a mounted
+container. A periodic capture has its own interval and upload delay.
 
-1. Log on as `alice` on VM-A and change some settings. Wait past the hive's
-   lazy flush, which is about 5 seconds (unverified), then change more.
-2. Turn the VM off hard (Hyper-V Turn Off) with no logoff.
-3. Before booting VM-A again, copy its disk's `C:\Users\alice`. This is what a
-   peer would hold if the machine never came back.
-4. Boot VM-A and log on. Record whether the changes made before and after the
-   flush survived, and whether Windows replayed the hive logs.
-5. Restore the copy from step 3 onto VM-B and log on. Record whether the hive
-   loads from the copy together with its logs, so that the logs must be synced
-   with the hive.
+1. The Windows profile service component resolves the signed-in user's two
+   mounted hive paths by SID. For a supported single local volume, flush both
+   hive roots with `RegFlushKey`, then take one Volume Shadow Copy Service
+   (VSS) snapshot. The flushes can block registry writers. Serialize captures
+   per host, coalesce timer ticks, and keep this work outside SMB requests.
+2. Copy both hive files and their matching transaction files from that shadow
+   into a new, private directory for this generation. Release the shadow as
+   soon as the copy ends. The VSS Registry Writer excludes user hives. The
+   common snapshot captures one on-disk instant and may include an application
+   partway through updating several keys.
+3. Load each staged family privately with Windows to allow log recovery. Save
+   standalone hives from the loaded roots. Verify both outputs before publishing.
+   A retry always gets a fresh staging directory. Reusing a directory lets a
+   size-and-timestamp copy optimization retain files from an older capture.
+4. Portal-sync uploads both immutable outputs and their checksums, then advances
+   a single manifest under the current profile lease, conditional on its expected
+   predecessor. Include source SID, capture time, session and generation. The
+   replacement must be able to fetch both outputs from durable storage before
+   the manifest becomes current. Reject stale writers and older captures that
+   finish late. A failed capture or upload leaves the preceding manifest current.
+5. At sign-out, serialize the final capture of the unloaded hives with any live
+   capture. Before the next logon, verify and stage both files, translate the
+   local SID if necessary, and install one generation. Persist installation
+   progress so a retry finishes the pair before admitting the user.
 
-**Feeds portal-sync, not tested here:** if VM-A's lease expires while it is
-down and VM-B takes over, VM-A's late publish is correctly rejected by the
-fence. Its unpublished hive then needs a recovery policy rather than silent
-loss. For example, keep it as a conflict snapshot that an admin can restore.
-Record the observed sizes and timings that this policy needs.
+Checkpoint age is measured from capture, including time spent waiting for upload.
+Choose the interval using representative hive sizes, foreground registry-write
+latency, shadow storage growth and end-to-end publication time. Record the age
+of the last successful checkpoint during errors. This work belongs to the
+Windows profile and synchronization components. Existing embednfs file and SMB
+operations suffice for redirected documents.
+
+[Microsoft registry flushing](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey)
+and [VSS Registry Writer coverage](https://learn.microsoft.com/en-us/windows/win32/vss/in-box-vss-writers).
 
 ## Deliverables
 
@@ -375,7 +395,7 @@ Record the observed sizes and timings that this policy needs.
    - the ranked stable-SID options and recipes from Step 4;
    - the profile-core results for each mode from Step 5;
    - the DPAPI survival table and provisioning rules from Step 6;
-   - the crash results from Step 7.
+   - the live-checkpoint results from Step 7.
 2. **Feature list for `embednfs-smb`.** Turn the unsupported-request trace into
    a table with these columns:
    - command, info class, FSCTL or create context;
