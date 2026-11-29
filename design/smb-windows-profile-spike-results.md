@@ -291,3 +291,44 @@ The run used no OCI hosts. The harness released the shadows and removed both
 disposable accounts, their SSH keys, and the staged archives. Windows retained
 the two test profiles after their sessions exited. A cleanup task scoped to
 their recorded SIDs is scheduled for n5's next normal startup.
+
+### Checkpoint cost with larger hives
+
+On n5, two private, loaded registry hives held 16 or 64 MiB of synthetic
+8 KiB binary values, split 3:1 between the hives. Three runs at each size
+alternated on the same machine. A separate process updated one value in each
+hive throughout a three-second baseline and the local checkpoint. Each capture
+flushed both roots, staged their files from a single VSS snapshot, released
+the snapshot, loaded both staged hives, checked a marker and the last payload
+in each, and exported standalone hives. A second machine received the
+uncompressed archive over SCP, verified its SHA-256, synced it to disk,
+atomically renamed it and synced the containing directory.
+
+| Total registry value payload | Archive transferred | Flush both hives | Local capture through archive hash | Transfer through durable publication |
+| --- | ---: | ---: | ---: | ---: |
+| 16 MiB | 24.4 MiB | 52–107 ms | 1.87–2.70 s | 3.04–4.44 s |
+| 64 MiB | 97.5 MiB | 13–29 ms | 2.54–2.65 s | 10.45–11.30 s |
+
+The writer timed each pair of registry writes, excluding its requested 5 ms
+sleep. For the 16 MiB payload, the per-run 99th percentile was 0.43–0.45 ms
+at baseline and 0.26–4.84 ms during capture. For the 64 MiB payload it was
+16.87–22.46 ms at baseline and 0.19–0.31 ms during capture. Baselines
+started shortly after populating the hives. The large variation, short samples
+and closed-loop writer limit conclusions about foreground responsiveness.
+These runs measure fixture cost on one Windows machine and one network path.
+
+A separate run kept the same 64 MiB payload and writer active across two
+captures scheduled 60 seconds apart. Each generation carried a distinct marker
+in each hive. The receiver verified each complete archive before replacing the
+previous one. Measured from the receiver's observation of each capture-start
+signal, publication took 13.70 and 14.61 seconds. Immediately before the
+second publication, the first capture was 74.63 seconds old by that clock.
+Timing from the start of the capture includes the short period before VSS
+takes the shadow. Failed uploads would extend this window.
+
+Only 3 of 1,561 aligned 64 KiB blocks differed between the two archives. Both
+archives were transferred in full. This supports testing reuse of unchanged
+data on the Portal-sync publication path with real user hives. It gives no
+measured incremental transfer time. Sixty seconds remains a benchmark interval.
+All synthetic hives were unloaded, the test shadows released, and the sizing
+fixture removed from n5. No user accounts or OCI instances were needed.

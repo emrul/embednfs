@@ -378,7 +378,7 @@ container. A periodic capture has its own interval and upload delay.
 Checkpoint age is measured from capture, including time spent waiting for upload.
 Choose the interval using representative hive sizes, foreground registry-write
 latency, shadow storage growth and end-to-end publication time. Record the age
-of the last successful checkpoint during errors. This work belongs to the
+of the last successful checkpoint during errors. In the [n5 sizing test](smb-windows-profile-spike-results.md#checkpoint-cost-with-larger-hives), a 60-second interval produced a 74.63-second age just before the second publication. Use that interval for comparison when validating incremental transfers. This work belongs to the
 Windows profile and synchronization components. Existing embednfs file and SMB
 operations suffice for redirected documents.
 
