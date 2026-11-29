@@ -102,3 +102,22 @@ growth with the Python client's default write mask, which omitted append
 access. The server and client shared the build host during the measurement.
 Use release builds, controlled host load and the three backends above for
 capacity decisions.
+
+## Remaining acceptance criteria
+
+The example exports a standalone tree. The managed Portal coordinator still
+needs to fence withdrawn generations, drain active operations, preserve
+readability on downgrade and prevent an old handle or directory cursor from
+surviving regrant of the same share name. Acquire admission for the duration
+of each operation so an idle open cannot keep a grant alive.
+
+The adapter currently receives source and destination paths for rename. Carry
+the expected open-object identity into the namespace transaction and reject a
+source name that has since been reused. Test replacement of an open destination,
+including the lifetime of the displaced inode.
+
+Inject a final-writer publication failure after successful WRITE and FLUSH.
+Explicit CLOSE must return the mapped error after retiring the file ID and
+releasing locks. Check the previous published bytes and recoverable draft, then
+exercise the editor's response. Disconnect and expiry must record failures
+through server diagnostics.
