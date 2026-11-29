@@ -91,3 +91,14 @@ This run establishes editor and persistence behavior. Throughput, CPU and
 directory memory measurements require the same-host comparison above. The
 tested SMB server also discards the backend error on explicit CLOSE. A failed
 Portal publication must reach the client before this path is production-ready.
+
+A separate local smoke measurement used the debug Portal server and a Python
+smbprotocol client on macOS loopback, with signing required. A single stream
+wrote 16 MiB in 1 MiB application blocks at 4.5 MiB/s including final close,
+and read it at 2.6 MiB/s including byte comparison. Thirty 4 KiB temporary
+file writes, closes and replacement renames took 60.3 ms median and 66.6 ms
+p95 after one warmup. The writer requested generic write. SMB 0.8 denied
+growth with the Python client's default write mask, which omitted append
+access. The server and client shared the build host during the measurement.
+Use release builds, controlled host load and the three backends above for
+capacity decisions.
