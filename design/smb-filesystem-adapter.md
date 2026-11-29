@@ -138,3 +138,25 @@ published digest. After removing the fault, opening and closing a writer
 published the previously saved draft. A fresh read and the stored BLAKE3
 digest both matched the revised bytes. Editor behavior on this failure and
 managed-grant retirement remain separate acceptance cases.
+
+## Signed loopback release baseline, 29 November 2026
+
+All three backends ran on the same Apple M3 Max with release optimization,
+the same SMB fork, Python smbprotocol 1.17.0, one signed connection and one
+outstanding operation. Leases and durable handles were disabled. Each run
+used a fresh tree, one warmup and three measured 16 MiB transfers using
+1 MiB application blocks. Writes exclude FLUSH and CLOSE. Reads include a
+byte comparison. The small save includes create, 4 KiB write, close and
+replacement rename, with 30 samples after warmup.
+
+| Backend | Write MiB/s | Read MiB/s | Final close after flush, median ms | Small save median / p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Native filesystem | 63.83 | 33.45 | 0.28 | 2.0 / 2.4 |
+| Adapter with MemFs | 64.08 | 33.73 | 0.27 | 1.9 / 2.2 |
+| Adapter with PortalVfs | 60.72 | 32.52 | 35.02 | 51.6 / 78.5 |
+
+Server CPU time over the full run was 2.78, 2.75 and 3.35 seconds respectively.
+Peak resident memory was 56, 87 and 99 MiB. The close result points to
+Portal publication as the next place to profile for editor latency. The
+workstation was shared, and the single-client run leaves concurrent capacity,
+large-directory memory and first-page latency unmeasured.
