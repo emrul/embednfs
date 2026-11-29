@@ -2,7 +2,7 @@
 use embednfs::{FileSystem, FsResult, RequestContext};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -13,15 +13,40 @@ struct Slot {
 }
 type Counts<H> = Arc<Mutex<HashMap<H, Slot>>>;
 
-pub(crate) struct Writers<F: FileSystem>(Counts<F::Handle>);
+type Pending<F> = Mutex<HashMap<usize, Weak<Close<F>>>>;
+
+pub(crate) struct Writers<F: FileSystem> {
+    counts: Counts<F::Handle>,
+    pending: Arc<Pending<F>>,
+}
 
 impl<F: FileSystem> Default for Writers<F> {
     fn default() -> Self {
-        Self(Arc::default())
+        Self {
+            counts: Arc::default(),
+            pending: Arc::default(),
+        }
     }
 }
 
 impl<F: FileSystem> Writers<F> {
+    /// With new writers fenced, finish every registered writer, including detached closes.
+    pub(crate) async fn finish_all(&self) -> FsResult<()> {
+        let pending: Vec<_> = self
+            .pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        let mut result = Ok(());
+        for close in pending {
+            let completed = close.finish().await;
+            result = result.and(completed);
+        }
+        result
+    }
+
     pub(crate) async fn open(
         &self,
         fs: &Arc<F>,
@@ -32,13 +57,13 @@ impl<F: FileSystem> Writers<F> {
             return Ok(None);
         };
         let count = {
-            let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
+            let mut map = self.counts.lock().unwrap_or_else(|p| p.into_inner());
             let slot = map.entry(handle.clone()).or_default();
             slot.registrations += 1;
             slot.active.clone()
         };
         let registration = Registration {
-            map: self.0.clone(),
+            map: self.counts.clone(),
             handle: handle.clone(),
             count,
         };
@@ -47,7 +72,19 @@ impl<F: FileSystem> Writers<F> {
             hooks.on_open(ctx, handle, true).await?;
             *active += 1;
         }
-        Ok(Some(Writer(Some((registration, fs.clone(), ctx.clone())))))
+        let close = Arc::new(Close {
+            registration,
+            fs: fs.clone(),
+            context: ctx.clone(),
+            result: Default::default(),
+            pending: self.pending.clone(),
+        });
+        let _ = self
+            .pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(Arc::as_ptr(&close) as usize, Arc::downgrade(&close));
+        Ok(Some(Writer(Some(close))))
     }
 }
 
@@ -69,24 +106,49 @@ impl<H: Clone + Eq + std::hash::Hash> Drop for Registration<H> {
     }
 }
 
-type WriterState<F> = (
-    Registration<<F as FileSystem>::Handle>,
-    Arc<F>,
-    Arc<RequestContext>,
-);
-pub(crate) struct Writer<F: FileSystem>(Option<WriterState<F>>);
+struct Close<F: FileSystem> {
+    registration: Registration<F::Handle>,
+    fs: Arc<F>,
+    context: Arc<RequestContext>,
+    result: tokio::sync::OnceCell<FsResult<()>>,
+    pending: Arc<Pending<F>>,
+}
+
+impl<F: FileSystem> Close<F> {
+    async fn finish(&self) -> FsResult<()> {
+        *self
+            .result
+            .get_or_init(|| async {
+                let mut count = self.registration.count.lock().await;
+                *count -= 1;
+                if let Some(hooks) = self.fs.open_lifecycle() {
+                    hooks
+                        .on_close(&self.context, &self.registration.handle, *count == 0)
+                        .await?;
+                }
+                Ok(())
+            })
+            .await
+    }
+}
+
+impl<F: FileSystem> Drop for Close<F> {
+    fn drop(&mut self) {
+        let key = std::ptr::from_ref(self) as usize;
+        let _ = self
+            .pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&key);
+    }
+}
+
+pub(crate) struct Writer<F: FileSystem>(Option<Arc<Close<F>>>);
 
 impl<F: FileSystem> Writer<F> {
     fn finish(&mut self) -> Option<tokio::task::JoinHandle<FsResult<()>>> {
-        let (reg, fs, ctx) = self.0.take()?;
-        Some(tokio::spawn(async move {
-            let mut count = reg.count.lock().await;
-            *count -= 1;
-            if let Some(hooks) = fs.open_lifecycle() {
-                hooks.on_close(&ctx, &reg.handle, *count == 0).await?;
-            }
-            Ok(())
-        }))
+        let close = self.0.take()?;
+        Some(tokio::spawn(async move { close.finish().await }))
     }
 
     pub(crate) async fn close(mut self) -> FsResult<()> {

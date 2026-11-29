@@ -157,10 +157,10 @@ impl FileSystem for BlockingRemoveFs {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
-        mode: embednfs::RenameMode,
+        request: embednfs::RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()> {
         self.inner
-            .rename(ctx, from_dir, from_name, to_dir, to_name, mode)
+            .rename(ctx, from_dir, from_name, to_dir, to_name, request)
             .await
     }
     async fn setattr(
@@ -282,10 +282,10 @@ impl FileSystem for CountingNamedAttrFs {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
-        mode: embednfs::RenameMode,
+        request: embednfs::RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()> {
         self.inner
-            .rename(ctx, from_dir, from_name, to_dir, to_name, mode)
+            .rename(ctx, from_dir, from_name, to_dir, to_name, request)
             .await
     }
     async fn setattr(
@@ -437,10 +437,10 @@ impl FileSystem for FailPostMutationRootStatFs {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
-        mode: embednfs::RenameMode,
+        request: embednfs::RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()> {
         self.inner
-            .rename(ctx, from_dir, from_name, to_dir, to_name, mode)
+            .rename(ctx, from_dir, from_name, to_dir, to_name, request)
             .await
     }
     async fn setattr(
@@ -553,10 +553,10 @@ impl FileSystem for FailFirstRootStatFs {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
-        mode: embednfs::RenameMode,
+        request: embednfs::RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()> {
         self.inner
-            .rename(ctx, from_dir, from_name, to_dir, to_name, mode)
+            .rename(ctx, from_dir, from_name, to_dir, to_name, request)
             .await
     }
     async fn setattr(
@@ -671,10 +671,10 @@ impl FileSystem for ForcedWriteStabilityFs {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
-        mode: embednfs::RenameMode,
+        request: embednfs::RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()> {
         self.inner
-            .rename(ctx, from_dir, from_name, to_dir, to_name, mode)
+            .rename(ctx, from_dir, from_name, to_dir, to_name, request)
             .await
     }
     async fn setattr(
@@ -784,10 +784,10 @@ impl FileSystem for OpenLifecycleFs {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
-        mode: embednfs::RenameMode,
+        request: embednfs::RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()> {
         self.inner
-            .rename(ctx, from_dir, from_name, to_dir, to_name, mode)
+            .rename(ctx, from_dir, from_name, to_dir, to_name, request)
             .await
     }
     async fn setattr(
@@ -948,10 +948,10 @@ impl FileSystem for DelayedLookupFs {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
-        mode: embednfs::RenameMode,
+        request: embednfs::RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()> {
         self.inner
-            .rename(ctx, from_dir, from_name, to_dir, to_name, mode)
+            .rename(ctx, from_dir, from_name, to_dir, to_name, request)
             .await
     }
     async fn setattr(
@@ -1105,10 +1105,10 @@ impl FileSystem for PersistentMemFs {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
-        mode: embednfs::RenameMode,
+        request: embednfs::RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()> {
         self.inner
-            .rename(ctx, from_dir, from_name, to_dir, to_name, mode)
+            .rename(ctx, from_dir, from_name, to_dir, to_name, request)
             .await
     }
     async fn setattr(

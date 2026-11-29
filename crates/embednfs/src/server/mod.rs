@@ -596,7 +596,7 @@ impl<F: FileSystem> NfsServer<F> {
                 from_name,
                 &to_handle,
                 to_name,
-                crate::RenameMode::ReplaceCompatible,
+                crate::RenameMode::ReplaceCompatible.into(),
             )
             .await
     }

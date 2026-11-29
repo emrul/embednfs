@@ -213,7 +213,7 @@ async fn rename_over_nonempty_directory_is_atomic_on_error() {
             "source.txt",
             &1,
             "target",
-            crate::RenameMode::ReplaceCompatible,
+            crate::RenameMode::ReplaceCompatible.into(),
         )
         .await
         .unwrap_err();
@@ -258,7 +258,7 @@ async fn rename_same_name_is_a_noop() {
         "same.txt",
         &1,
         "same.txt",
-        crate::RenameMode::ReplaceCompatible,
+        crate::RenameMode::ReplaceCompatible.into(),
     )
     .await
     .unwrap();
@@ -298,7 +298,7 @@ async fn rename_over_existing_hard_link_to_same_inode_is_a_noop() {
         "source.txt",
         &1,
         "alias.txt",
-        crate::RenameMode::ReplaceCompatible,
+        crate::RenameMode::ReplaceCompatible.into(),
     )
     .await
     .unwrap();
@@ -351,7 +351,7 @@ async fn rename_rejects_moving_directory_into_its_descendant() {
             "src",
             &subdir.handle,
             "moved",
-            crate::RenameMode::ReplaceCompatible,
+            crate::RenameMode::ReplaceCompatible.into(),
         )
         .await
         .unwrap_err();
@@ -399,7 +399,7 @@ async fn rename_rejects_directory_file_type_mismatches() {
             "file.txt",
             &1,
             "dir",
-            crate::RenameMode::ReplaceCompatible,
+            crate::RenameMode::ReplaceCompatible.into(),
         )
         .await
         .unwrap_err();
@@ -412,7 +412,7 @@ async fn rename_rejects_directory_file_type_mismatches() {
             "dir",
             &1,
             "file.txt",
-            crate::RenameMode::ReplaceCompatible,
+            crate::RenameMode::ReplaceCompatible.into(),
         )
         .await
         .unwrap_err();
@@ -576,8 +576,22 @@ async fn concurrent_no_replace_preserves_the_losing_source() {
         .handle;
     let b = fs.create(&ctx, &root, "b", request).await.unwrap().handle;
     let (left, right) = tokio::join!(
-        fs.rename(&ctx, &root, "a", &root, "winner", RenameMode::NoReplace),
-        fs.rename(&ctx, &root, "b", &root, "winner", RenameMode::NoReplace),
+        fs.rename(
+            &ctx,
+            &root,
+            "a",
+            &root,
+            "winner",
+            RenameMode::NoReplace.into()
+        ),
+        fs.rename(
+            &ctx,
+            &root,
+            "b",
+            &root,
+            "winner",
+            RenameMode::NoReplace.into()
+        ),
     );
     let (winner, loser, moved, remaining) = match (left, right) {
         (Ok(()), Err(FsError::AlreadyExists)) => (a, b, "a", "b"),
@@ -621,20 +635,76 @@ async fn replace_file_respects_directory_and_alias_semantics() {
         .await
         .unwrap();
     assert_eq!(
-        fs.rename(&ctx, &root, "a", &root, "dir", RenameMode::ReplaceFile)
-            .await,
+        fs.rename(
+            &ctx,
+            &root,
+            "a",
+            &root,
+            "dir",
+            RenameMode::ReplaceFile.into()
+        )
+        .await,
         Err(FsError::AccessDenied)
     );
     fs.link(&ctx, &file, &root, "b").await.unwrap();
     assert_eq!(
-        fs.rename(&ctx, &root, "a", &root, "b", RenameMode::NoReplace)
+        fs.rename(&ctx, &root, "a", &root, "b", RenameMode::NoReplace.into())
             .await,
         Err(FsError::AlreadyExists)
     );
-    fs.rename(&ctx, &root, "a", &root, "b", RenameMode::ReplaceFile)
+    fs.rename(&ctx, &root, "a", &root, "b", RenameMode::ReplaceFile.into())
         .await
         .unwrap();
     assert_eq!(fs.lookup(&ctx, &root, "a").await, Err(FsError::NotFound));
     assert_eq!(fs.lookup(&ctx, &root, "b").await, Ok(file));
     assert_eq!(fs.getattr(&ctx, &file).await.unwrap().link_count, 1);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Assertions check the namespace after a refused rename."
+)]
+async fn checked_rename_rejects_a_reused_source_before_touching_the_destination()
+-> crate::FsResult<()> {
+    let fs = MemFs::new();
+    let ctx = RequestContext::anonymous();
+    let root = fs.root();
+    let create = CreateRequest {
+        kind: CreateKind::File,
+        attrs: SetAttrs::default(),
+    };
+    let original = fs
+        .create(&ctx, &root, "draft", create.clone())
+        .await?
+        .handle;
+    fs.rename(
+        &ctx,
+        &root,
+        "draft",
+        &root,
+        "moved",
+        crate::RenameMode::NoReplace.into(),
+    )
+    .await?;
+    let replacement = fs
+        .create(&ctx, &root, "draft", create.clone())
+        .await?
+        .handle;
+    let target = fs.create(&ctx, &root, "target", create).await?.handle;
+    for destination in ["draft", "target"] {
+        let request = crate::RenameRequest {
+            mode: crate::RenameMode::ReplaceFile,
+            expected_source: Some(&original),
+        };
+        assert_eq!(
+            fs.rename(&ctx, &root, "draft", &root, destination, request)
+                .await,
+            Err(FsError::Stale)
+        );
+    }
+    assert_eq!(fs.lookup(&ctx, &root, "draft").await, Ok(replacement));
+    assert_eq!(fs.lookup(&ctx, &root, "target").await, Ok(target));
+    assert_eq!(fs.lookup(&ctx, &root, "moved").await, Ok(original));
+    Ok(())
 }

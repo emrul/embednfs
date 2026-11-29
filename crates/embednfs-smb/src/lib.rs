@@ -5,6 +5,7 @@
 
 mod handle;
 mod lifecycle;
+mod managed;
 mod metadata;
 mod pattern;
 
@@ -15,11 +16,13 @@ use embednfs::{
 };
 use handle::OpenFile;
 use lifecycle::Writers;
+use managed::WriteAccess;
+pub use managed::{ManagedShare, register_filesystem_share};
 use metadata::error;
-pub use smb_server::{Access, Share, SmbServer};
+pub use smb_server::{Access, ConfigHandle, Share, SmbError, SmbResult, SmbServer};
 use smb_server::{
-    BackendCapabilities, Handle, OpenAction, OpenIntent, OpenOptions, ShareBackend, SmbError,
-    SmbPath, SmbResult, VolumeInfo,
+    BackendCapabilities, Handle, OpenAction, OpenIntent, OpenOptions, ShareBackend, SmbPath,
+    VolumeInfo,
 };
 use std::sync::Arc;
 
@@ -38,23 +41,40 @@ pub async fn filesystem_share<F: FileSystem>(
     root: F::Handle,
     context: RequestContext,
 ) -> SmbResult<Share> {
+    Ok(build_share(name, user, access, fs, root, context).await?.0)
+}
+
+async fn build_share<F: FileSystem>(
+    name: &str,
+    user: &str,
+    access: Access,
+    fs: Arc<F>,
+    root: F::Handle,
+    context: RequestContext,
+) -> SmbResult<(Share, Arc<WriteAccess>, Arc<Writers<F>>)> {
     let attrs = fs.getattr(&context, &root).await.map_err(error)?;
     if attrs.object_type != ObjectType::Directory {
         return Err(SmbError::NotADirectory);
     }
+    let writable = Arc::new(WriteAccess::new(access.allows_write()));
+    let writers = Arc::new(Writers::default());
     let backend = Backend {
         fs,
         root,
         fsid: attrs.fsid,
         context: Arc::new(context),
-        writers: Writers::default(),
-        writable: access.allows_write(),
+        writers: writers.clone(),
+        writable: writable.clone(),
         name: name.into(),
     };
-    Ok(Share::new(name, backend)
-        .user(user, access)
-        .leases(false)
-        .durable_handles(false))
+    Ok((
+        Share::new(name, backend)
+            .user(user, access)
+            .leases(false)
+            .durable_handles(false),
+        writable,
+        writers,
+    ))
 }
 
 struct Backend<F: FileSystem> {
@@ -62,8 +82,8 @@ struct Backend<F: FileSystem> {
     root: F::Handle,
     fsid: FsId,
     context: Arc<RequestContext>,
-    writers: Writers<F>,
-    writable: bool,
+    writers: Arc<Writers<F>>,
+    writable: Arc<WriteAccess>,
     name: String,
 }
 
@@ -78,6 +98,50 @@ impl<F: FileSystem> Backend<F> {
             return Err(SmbError::AccessDenied);
         }
         Ok(())
+    }
+
+    async fn move_entry(
+        &self,
+        expected_source: Option<&F::Handle>,
+        from: &SmbPath,
+        to: &SmbPath,
+        replace: bool,
+    ) -> SmbResult<()> {
+        let _admitted = self.writable.mutation().await?;
+        let (p, n) = self.parent(from).await?;
+        let (dest, target) = to.components().split_last().ok_or(SmbError::NameInvalid)?;
+        let dest_parent = if from
+            .components()
+            .split_last()
+            .is_some_and(|(_, parent)| parent == target)
+        {
+            p.clone()
+        } else {
+            self.parent(to).await?.0
+        };
+        self.require(&p, AccessMask::MODIFY).await?;
+        if p != dest_parent {
+            self.require(&dest_parent, AccessMask::MODIFY | AccessMask::EXTEND)
+                .await?;
+        }
+        self.fs
+            .rename(
+                &self.context,
+                &p,
+                n,
+                &dest_parent,
+                dest,
+                embednfs::RenameRequest {
+                    expected_source,
+                    mode: if replace {
+                        RenameMode::ReplaceFile
+                    } else {
+                        RenameMode::NoReplace
+                    },
+                },
+            )
+            .await
+            .map_err(error)
     }
 
     async fn parent<'a>(&self, path: &'a SmbPath) -> SmbResult<(F::Handle, &'a str)> {
@@ -146,7 +210,7 @@ impl<F: FileSystem> Backend<F> {
             Ok(_) if matches!(opts.intent, OpenIntent::Create) => return Err(SmbError::Exists),
             Ok(h) => h,
             Err(FsError::NotFound) if may_create => {
-                if !self.writable {
+                if !self.writable.allowed() {
                     return Err(SmbError::AccessDenied);
                 }
                 self.require(&parent, AccessMask::MODIFY | AccessMask::EXTEND)
@@ -193,6 +257,7 @@ impl<F: FileSystem> ShareBackend for Backend<F> {
         path: &SmbPath,
         opts: OpenOptions,
     ) -> SmbResult<(Box<dyn Handle>, OpenAction)> {
+        let _admitted = self.writable.operations.read().await;
         let truncate = matches!(
             opts.intent,
             OpenIntent::Truncate | OpenIntent::OverwriteOrCreate
@@ -207,7 +272,7 @@ impl<F: FileSystem> ShareBackend for Backend<F> {
         ) {
             return Err(SmbError::NotSupported);
         }
-        if !self.writable
+        if !self.writable.allowed()
             && (opts.write
                 || opts.write_attributes
                 || opts.delete_on_close
@@ -269,59 +334,41 @@ impl<F: FileSystem> ShareBackend for Backend<F> {
             fsid: self.fsid,
             name: path.file_name().unwrap_or(&self.name).into(),
             writer,
+            writable: self.writable.clone(),
         };
         Ok((Box::new(handle), action))
     }
 
     async fn unlink(&self, path: &SmbPath) -> SmbResult<()> {
-        if !self.writable {
-            return Err(SmbError::AccessDenied);
-        }
+        let _admitted = self.writable.mutation().await?;
         let (p, n) = self.parent(path).await?;
         self.require(&p, AccessMask::MODIFY).await?;
         self.fs.remove(&self.context, &p, n).await.map_err(error)
     }
 
     async fn rename(&self, from: &SmbPath, to: &SmbPath, replace: bool) -> SmbResult<()> {
-        if !self.writable {
+        self.move_entry(None, from, to, replace).await
+    }
+
+    async fn rename_open(
+        &self,
+        handle: &dyn Handle,
+        from: &SmbPath,
+        to: &SmbPath,
+        replace: bool,
+    ) -> SmbResult<()> {
+        let open = (handle as &dyn std::any::Any)
+            .downcast_ref::<OpenFile<F>>()
+            .ok_or(SmbError::AccessDenied)?;
+        if !Arc::ptr_eq(&self.context, &open.context) {
             return Err(SmbError::AccessDenied);
         }
-        let (p, n) = self.parent(from).await?;
-        let (dest, target) = to.components().split_last().ok_or(SmbError::NameInvalid)?;
-        let dest_parent = if from
-            .components()
-            .split_last()
-            .is_some_and(|(_, parent)| parent == target)
-        {
-            p.clone()
-        } else {
-            self.parent(to).await?.0
-        };
-        self.require(&p, AccessMask::MODIFY).await?;
-        if p != dest_parent {
-            self.require(&dest_parent, AccessMask::MODIFY | AccessMask::EXTEND)
-                .await?;
-        }
-        self.fs
-            .rename(
-                &self.context,
-                &p,
-                n,
-                &dest_parent,
-                dest,
-                if replace {
-                    RenameMode::ReplaceFile
-                } else {
-                    RenameMode::NoReplace
-                },
-            )
-            .await
-            .map_err(error)
+        self.move_entry(Some(&open.h), from, to, replace).await
     }
 
     fn capabilities(&self) -> BackendCapabilities {
         let mut caps = BackendCapabilities::default();
-        caps.is_read_only = !self.writable;
+        caps.is_read_only = !self.writable.allowed();
         caps.case_sensitive = self.fs.capabilities().case_sensitive;
         caps
     }

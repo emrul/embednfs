@@ -24,11 +24,12 @@ In short: the supported target is **macOS / Linux over localhost**.
 
 ## Architecture
 
-This is a Cargo workspace with three crates:
+The workspace contains four crates.
 
 - **`embednfs-proto`** — XDR encoding/decoding and NFSv4.0 / NFSv4.1 protocol types
 - **`embednfs`** — Embeddable server library with the filesystem traits and COMPOUND handler
 - **`embednfsd`** — NFSv4 server daemon powered by embednfs
+- **`embednfs-smb`** — optional SMB frontend for a single-user filesystem subtree. The embedder can register, downgrade, and retire each share independently. [Managed SMB integration](design/smb-filesystem-adapter.md#managed-share-handoff)
 
 ## Quick Start
 
@@ -282,6 +283,7 @@ pub trait FileSystem: Send + Sync + 'static {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
+        request: RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()>;
     async fn setattr(
         &self,

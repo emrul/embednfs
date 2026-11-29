@@ -10,6 +10,7 @@ use smb_server::{DirEntry, DirectoryPage, FileInfo, FileTimes, Handle, SmbError,
 use std::sync::Arc;
 
 pub(crate) struct OpenFile<F: FileSystem> {
+    pub(crate) writable: Arc<crate::WriteAccess>,
     pub(crate) fs: Arc<F>,
     pub(crate) context: Arc<RequestContext>,
     pub(crate) h: F::Handle,
@@ -20,6 +21,7 @@ pub(crate) struct OpenFile<F: FileSystem> {
 
 impl<F: FileSystem> OpenFile<F> {
     async fn write_bytes(&self, offset: u64, mut data: Bytes) -> SmbResult<u32> {
+        let _admitted = self.writable.mutation().await?;
         data.truncate(self.fs.limits().max_write as usize);
         let want = if self.fs.commit_support().is_some() {
             WriteStability::Unstable
@@ -59,6 +61,7 @@ impl<F: FileSystem> Handle for OpenFile<F> {
         self.write_bytes(offset, Bytes::from(data)).await
     }
     async fn flush(&self) -> SmbResult<()> {
+        let _admitted = self.writable.mutation().await?;
         if let Some(commit) = self.fs.commit_support() {
             commit
                 .commit(&self.context, &self.h, 0, 0)
@@ -77,6 +80,7 @@ impl<F: FileSystem> Handle for OpenFile<F> {
         ))
     }
     async fn set_times(&self, t: FileTimes) -> SmbResult<()> {
+        let _admitted = self.writable.mutation().await?;
         let convert = |v: Option<u64>| v.map(|t| SetTime::Client(timestamp(t)));
         let attrs = SetAttrs {
             birthtime: convert(t.creation_time),
@@ -94,6 +98,7 @@ impl<F: FileSystem> Handle for OpenFile<F> {
         Ok(())
     }
     async fn set_attributes(&self, attributes: u32) -> SmbResult<()> {
+        let _admitted = self.writable.mutation().await?;
         // SMB 0.8 FileInfo can report only READONLY and DIRECTORY. ARCHIVE
         // is an accepted hint, as it is on the native filesystem backend.
         const READONLY: u32 = 1;
@@ -132,6 +137,7 @@ impl<F: FileSystem> Handle for OpenFile<F> {
         Ok(())
     }
     async fn truncate(&self, len: u64) -> SmbResult<()> {
+        let _admitted = self.writable.mutation().await?;
         let _ = self
             .fs
             .setattr(
@@ -262,6 +268,7 @@ mod tests {
                 .await?;
         }
         let dir = OpenFile {
+            writable: Arc::new(crate::WriteAccess::new(true)),
             fs,
             context,
             h: root,

@@ -341,12 +341,14 @@ impl FileSystem for LocalFs {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
-        mode: embednfs::RenameMode,
+        request: embednfs::RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()> {
         let from = self.full_path(&Self::child_handle(from_dir, from_name))?;
         let to = self.full_path(&Self::child_handle(to_dir, to_name))?;
         // Only the native compatible-replacement operation is exposed by this NFS example.
-        if mode != embednfs::RenameMode::ReplaceCompatible {
+        if request.expected_source.is_some()
+            || request.mode != embednfs::RenameMode::ReplaceCompatible
+        {
             return Err(FsError::Unsupported);
         }
         std::fs::rename(from, to).map_err(map_io_error)

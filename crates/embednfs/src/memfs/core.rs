@@ -316,7 +316,7 @@ impl FileSystem for MemFs {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
-        mode: crate::RenameMode,
+        request: crate::RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()> {
         let mut inner = self.inner.write().await;
 
@@ -329,6 +329,13 @@ impl FileSystem for MemFs {
                 _ => return Err(FsError::NotDirectory),
             }
         };
+        if request
+            .expected_source
+            .is_some_and(|expected| *expected != child_id)
+        {
+            return Err(FsError::Stale);
+        }
+        let mode = request.mode;
         let child_type = inner
             .inodes
             .get(&child_id)

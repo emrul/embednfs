@@ -103,7 +103,7 @@ access. The server and client shared the build host during the measurement.
 Use release builds, controlled host load and the three backends above for
 capacity decisions.
 
-## Remaining acceptance criteria
+## Acceptance criteria from the initial spike
 
 The example exports a standalone tree. The managed Portal coordinator still
 needs to fence withdrawn generations, drain active operations, preserve
@@ -114,7 +114,7 @@ of each operation so an idle open cannot keep a grant alive.
 The adapter currently receives source and destination paths for rename. Carry
 the expected open-object identity into the namespace transaction and reject a
 source name that has since been reused. Test replacement of an open destination,
-including the lifetime of the displaced inode.
+including the lifetime of the displaced inode. The managed-share results below give the Windows rule for an open SMB destination.
 
 Inject a final-writer publication failure after successful WRITE and FLUSH.
 Explicit CLOSE must return the mapped error after retiring the file ID and
@@ -189,3 +189,85 @@ continuation, restart with and without a new pattern, and retry after the
 first entry exceeded the response buffer. These measurements cover the
 adapter over MemFs. Native snapshot backends and Portal have different
 storage costs.
+
+## Managed share handoff
+
+Portal owns the grant, the Windows account mapping, the share name and the
+storage principal. Start the SMB server on loopback and provision the SMB user.
+When the coordinator admits a tree, resolve its root handle under that user's
+request context and register it. Keep the returned controller in the same
+generation record as the tree. Exactly one writable adapter may own a given
+tree at a time.
+
+~~~rust
+let export = embednfs_smb::register_filesystem_share(
+    &server.config_handle(), "home", "editor", embednfs_smb::Access::ReadWrite,
+    fs.clone(), tree_root, request_context,
+).await?;
+~~~
+
+- **Downgrade** — call `export.downgrade().await` while the old storage grant
+  can still finish admitted writes and publish. The adapter fences fresh
+  mutations, waits for admitted ones, and finishes each writer once, including
+  idle file handles. Retained handles can still read. A final publication error
+  reaches the coordinator and a repeated downgrade returns the recorded result.
+- **Withdraw** — call `export.retire().await` before releasing or reassigning
+  the storage grant. New operations on that binding are refused. Retirement
+  drains writer callbacks, disconnects trees, invalidates buffered directory
+  cursors and waits for outstanding references to the retired binding.
+  Cancelling a waiter leaves cleanup running. Keep the controller to rejoin it.
+  A failed publication leaves writes fenced and the backend's draft recovery
+  policy in effect. Surface that failure before reporting a clean transition.
+- **Regrant** — register a new export after retirement, even for the same SMB
+  user and share name. The client makes a fresh tree connection. Retrying
+  retirement on the old controller cannot withdraw the replacement. Use the
+  generation controller for these transitions and serialize Portal's grant
+  changes for a given tree. The filesystem and protocol handles are scoped to
+  the generation admitted at registration.
+- **Registry** — profile checkpoints, SID translation and restoration before
+  Windows sign-in belong to the profile component. Register the filesystem tree
+  here to serve redirected files.
+
+### Filesystem migration
+
+`FileSystem::rename` takes `RenameRequest<'_, Self::Handle>`. A wrapper forwards
+the full request. NFS sends `RenameMode::ReplaceCompatible.into()`. SMB sends
+the destination policy plus the original open object's filesystem handle.
+PortalVfs should compare that handle's tree slot and inode with the source
+entry **under its existing namespace write guard**, before handling a same-name
+rename, removing links or updating accounting. Return `FsError::Stale` on a
+mismatch. Backends that cannot check the condition atomically return
+`FsError::Unsupported` before any mutation.
+
+For a distinct destination already open over SMB, the ordinary Windows rename
+used by WordCraft returns `STATUS_ACCESS_DENIED`. After that handle closes,
+the same replacement can succeed. [Microsoft FileRenameInformation](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/87f86c9b-6c2a-4803-84b7-131a74a434fa)
+
+### Handoff validation
+
+A disposable build of the standalone PortalVfs fixture used the managed
+registration API and the source-identity check under Portal's namespace
+lock. A signed SMB client on macOS loopback exercised these cases:
+
+- An open source was moved and its old name reused through the backend. SMB
+  rename on the old file ID failed. The moved file, replacement source and
+  existing destination all retained their expected contents.
+- Replacing an open SMB destination failed. Closing the destination permitted
+  the temporary-file replacement and a fresh open returned the revised bytes.
+- Downgrading with a writer open published its last bytes, verified against
+  Portal's SQLite blob digest. The same file handle could read and further
+  mutations were refused.
+- With a SQLite write transaction deliberately holding up publication, downgrade
+  stayed pending. Directory enumeration continued, a fresh write was refused,
+  and releasing the transaction allowed downgrade to finish.
+- A publication fault returned an error on downgrade, repeated downgrade,
+  explicit final close and retirement. The previous published digest survived.
+  Removing the fault and reopening a writer on a new grant recovered the draft.
+- Withdrawal followed by same-name regrant rejected the original file ID and
+  a directory continuation with buffered entries. A new tree connection could
+  write, including after a repeated withdrawal on the old controller.
+
+The handoff uses a standalone Portal tree. The managed coordinator must
+sequence these calls with its own admission, publication, and storage-lease
+transitions. Windows desktop checkpoint timing and profile restoration have
+separate validation in the profile spike results.

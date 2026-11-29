@@ -17,7 +17,7 @@ pub use fs::{
     AccessMask, Attrs, AuthContext, CommitSupport, CreateKind, CreateRequest, CreateResult,
     DirEntry, DirPage, FileSystem, FsCapabilities, FsError, FsId, FsLimits, FsResult, FsStats,
     HardLinks, MAX_PERSISTENT_HANDLE_LEN, ObjectType, OpenLifecycle, PersistentHandles, ReadResult,
-    RenameMode, RequestContext, SetAttrs, SetTime, Symlinks, Timestamp, WriteResult,
+    RenameMode, RenameRequest, RequestContext, SetAttrs, SetTime, Symlinks, Timestamp, WriteResult,
     WriteStability, XattrSetMode, Xattrs,
 };
 pub use identity::NfsServerIdentity;

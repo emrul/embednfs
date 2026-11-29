@@ -716,6 +716,25 @@ pub enum RenameMode {
     NoReplace,
 }
 
+/// Conditions checked inside the namespace transaction that moves an entry.
+#[derive(Debug)]
+pub struct RenameRequest<'a, H> {
+    /// Destination collision policy.
+    pub mode: RenameMode,
+    /// When present, the source name must still refer to this open object.
+    /// Return a stale-handle error on mismatch before changing either directory.
+    pub expected_source: Option<&'a H>,
+}
+
+impl<H> From<RenameMode> for RenameRequest<'_, H> {
+    fn from(mode: RenameMode) -> Self {
+        Self {
+            mode,
+            expected_source: None,
+        }
+    }
+}
+
 /// Core filesystem trait implemented by embedders.
 #[async_trait]
 pub trait FileSystem: Send + Sync + 'static {
@@ -806,7 +825,7 @@ pub trait FileSystem: Send + Sync + 'static {
     async fn remove(&self, ctx: &RequestContext, parent: &Self::Handle, name: &str)
     -> FsResult<()>;
 
-    /// Renames or moves an entry, applying `mode` atomically with the move.
+    /// Renames or moves an entry, applying the source and destination conditions atomically with the move.
     /// Renaming an existing entry to itself succeeds. Backends unable to
     /// guarantee the requested policy return [`FsError::Unsupported`] before mutation.
     async fn rename(
@@ -816,7 +835,7 @@ pub trait FileSystem: Send + Sync + 'static {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
-        mode: RenameMode,
+        request: RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()>;
 
     /// Applies attribute updates and returns the resulting attrs.

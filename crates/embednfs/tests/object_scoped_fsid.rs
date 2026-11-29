@@ -220,7 +220,7 @@ impl FileSystem for ObjectScopedFs {
         _from_name: &str,
         _to_dir: &Self::Handle,
         _to_name: &str,
-        _mode: embednfs::RenameMode,
+        _mode: embednfs::RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()> {
         Err(FsError::Unsupported)
     }
