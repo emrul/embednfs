@@ -40,8 +40,36 @@ path for the tested user-scope secret. Preserve the source snapshot because
 Windows removes successfully migrated keys from the staged old directory.
 [Microsoft API reference](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptupdateprotectedstate)
 
-The next identity test is a restore onto a second non-domain-joined machine.
-Verify file and registry permissions, settings, credential and app behavior,
-including which apps require sign-in again. This run used a single machine.
-The AD lab stayed idle from this experiment's perspective. Steps 1–3, 5 and 7
-have no results in this run.
+### Across machines
+
+The source was a standard local account on non-joined n5. The destination
+was a different local account on RDP01, a domain member in the rdpAuth lab.
+Both the domain controller and broker were stopped. Each run created fresh
+accounts and a fresh marker. The destination failed to decrypt before migration
+in all three runs.
+
+| Local account passwords | Destination store before migration | Password supplied to API | Migrated / failed | Original marker |
+|---|---|---|---|---|
+| Different | Fresh profile | Explicit previous password | 0 / 1 | No successful migration |
+| Same | Initialized by protecting a disposable value | Null, to use current password | 1 / 0 | Recovered exactly |
+| Different | Initialized the same way | Explicit previous password | 0 / 1 | No successful migration |
+
+The API returned true in all three cases. Check the counts and the actual
+decryption result. The working recipe is to provision the same current local
+password, initialize the destination user's DPAPI store, stage the synthetic
+key under the old SID and migrate as the new user with the old SID and a null
+password argument. These runs leave the cause of the distinct-password
+failures open. They also leave password rotation and resets untested.
+
+A stable Windows SID is unnecessary for this marker. Whole-profile continuity
+still requires testing file and registry permissions, app sign-ins, exclusions
+and isolation between users. A second non-domain-joined destination and an
+interactive desktop logon would match the intended deployment more closely.
+
+### Stand-down
+
+The Windows test accounts, temporary SMB mapping, server and fixture directories
+were removed. Windows held several disposable profiles loaded on n5 after SSH
+logout. The startup task `embednfs-1129-remove-test-profiles` targets those
+profiles by their recorded SIDs and removes itself after cleanup. Final profile
+removal awaits a normal restart. Only RDP01 was started for this experiment.

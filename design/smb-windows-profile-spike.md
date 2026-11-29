@@ -308,11 +308,11 @@ If a secret does not decrypt on the next machine, the user loses:
    | Same SID, after a change | On VM-A she first changes her password with Ctrl+Alt+Del → Change a password, adds a new secret, and logs off. VM-B gets the *new* password. | Old and new secrets both decrypt, via `CREDHIST` |
    | Same SID, stale password | Created with her password from *before* the change above | Fails. This is what an outdated password in portal looks like. |
    | Same SID, after a reset | On VM-A an admin resets her password before logoff. VM-B gets the reset password. | Fails. This confirms that a reset loses secrets. |
-   | New SID | Any password | Fails |
+   | New SID, before migration | Any password | Synthetic marker failed to decrypt in all tested controls |
 3. **New-SID mode:** use the documented `CryptUpdateProtectedState` API as the
    destination user on a staging copy. Record successful and failed key counts,
    then verify each test secret by using it. Preserve the source snapshot.
-   The first synthetic result is in the linked results above.
+   The same-machine and cross-machine synthetic results are in the linked results above.
 4. Record what must never roam because it is bound to the machine by design:
    - Windows Hello and PIN keys;
    - TPM-protected keys;
