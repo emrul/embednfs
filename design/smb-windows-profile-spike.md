@@ -1,6 +1,6 @@
 # Spike: Windows Profiles Over a Localhost SMB Server
 
-Status: plan, not yet run
+Status: [Initial n5 results, 29 November 2026](smb-windows-profile-spike-results.md). Signed UNC access and a synthetic different-SID DPAPI migration passed. Cross-machine profile and application tests remain open.
 Host: n5 (Windows 11 Pro for Workstations 25H2, NTFS), native MSVC toolchain;
 Hyper-V VMs on n5 for the steps that move a profile between machines (4 to 7)
 Consumer: portal-sync (`~/dev/emrul/portal-sync`)
@@ -25,8 +25,7 @@ this spike uses an existing SMB server and writes no embednfs code.
 - **A:** the whole profile on SMB. Expected to fail on app compatibility, and
   not tested beyond what the `AppData\Roaming` track shows.
 - **B:** a VHDX image attached over SMB. This is FSLogix's model, with no
-  file-level policy, restore or conflict handling. It is the fallback if C fails
-  for user data.
+  file-level policy, restore or conflict handling. The owner excluded this fallback on 29 November 2026.
 - **C:** this design.
 
 ### Constraints that shape it
@@ -206,7 +205,7 @@ That makes Steps 5 and 6 far simpler.
 | S2 | **Same machine SID per tenant, and a fixed RID per person** | The portal control plane allocates `(iss, sub) → RID` once and never reuses it. Every machine in the tenant shares one machine SID. The account is created with that RID. | No | Choosing the RID means unsupported edits to the SAM's next-RID counter (`HKLM\SAM\SAM\Domains\Account`, value `F`) or similar. It needs either an image that is not sysprepped or a tool that sets the machine SID, and NewSID is retired. |
 | S3 | **A domain run by portal** (Samba AD DC on portal infrastructure) | One domain account per OIDC identity, with a stable domain SID. DPAPI backup keys come from the DC. | Yes, as a domain | It brings back domain join, which this product is meant to avoid. Offline logon relies on cached credentials. It is heavy to run. |
 | S4 | **Custom LSA authentication package** | The token's user SID is derived from `(iss, sub)` | Partly (signed LSA plug-ins) | Code that runs inside LSASS; Microsoft signing; SID-to-name lookups for the new authority. Research only, not built in the spike. |
-| S5 | **Accept a new SID and re-key at logon** | No stable SID. At logon, rewrite the old SID's permissions to the new one (Step 5) and re-wrap the DPAPI master keys (Step 6). | No | Depends on the undocumented DPAPI master-key format and on knowing the old password. Fallback only. |
+| S5 | **Accept a new SID at logon** | Bind file access to the Portal identity, restore local permissions for the destination account, and migrate user-scope DPAPI keys under that account. | Microsoft documents the DPAPI migration API. Whole-profile migration still needs validation. | Requires access to the old password or a matching current password and a staged copy of the source keys. |
 
 ### Tests
 
@@ -310,10 +309,10 @@ If a secret does not decrypt on the next machine, the user loses:
    | Same SID, stale password | Created with her password from *before* the change above | Fails. This is what an outdated password in portal looks like. |
    | Same SID, after a reset | On VM-A an admin resets her password before logoff. VM-B gets the reset password. | Fails. This confirms that a reset loses secrets. |
    | New SID | Any password | Fails |
-3. **New-SID mode:** research and, if practical, test re-wrapping the master
-   keys at logon. This means decrypting with the old SID plus the known
-   password, then re-encrypting for the new SID. Record which tools or format
-   specification were relied on (the format is undocumented).
+3. **New-SID mode:** use the documented `CryptUpdateProtectedState` API as the
+   destination user on a staging copy. Record successful and failed key counts,
+   then verify each test secret by using it. Preserve the source snapshot.
+   The first synthetic result is in the linked results above.
 4. Record what must never roam because it is bound to the machine by design:
    - Windows Hello and PIN keys;
    - TPM-protected keys;
@@ -396,11 +395,10 @@ Record the observed sizes and timings that this policy needs.
    - **C proceeds** if all of these hold:
      - Steps 2 and 3 are pass or degraded-but-acceptable for Explorer, Office,
        Edge and the developer workload;
-     - Step 4 gives a stable-SID option the product can ship;
+     - Step 4 gives a shippable identity path, including migration to a fresh SID;
      - Steps 5 and 6 pass in that option's mode.
-   - **B is reconsidered** if user data fails fundamentally on a UNC path. That
-     means hard failures in Office, the shell or Store apps, not missing
-     features the frontend can add.
+   - If a required app fails on a UNC path, record which folders need local
+     NTFS and evaluate local file-level sync for those folders.
    - **Identity needs its own design** if no stable-SID option is shippable and
      new-SID mode loses DPAPI secrets. This applies whether B or C is chosen,
      because FSLogix-style images carry the same SID and DPAPI problems.
@@ -414,8 +412,7 @@ Record the observed sizes and timings that this policy needs.
   `STATUS_PENDING` against Windows client timeouts.
 - Aster fenced-lease behaviour (Step 7 only supplies its inputs).
 - Building S3 or S4 from Step 4.
-- Option B. Run a short attach-a-VHDX-from-the-share test only if the go/no-go
-  points to it.
+- Option B (VHDX).
 
 ## Reverting n5 Afterwards
 
