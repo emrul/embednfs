@@ -21,8 +21,32 @@ on the mapping. Windows file sharing kept port 445.
 A separate existing-user session also passed with a drive-letter-free
 `New-SmbMapping` on 127.0.0.1. Use the standard-user net use recipe above
 when reproducing. Credential Manager refused to save a credential in the SSH
-logon session. Interactive desktop sign-in, saved-credential provisioning and
-actual known-folder redirection still need testing.
+logon session. The interactive follow-up below succeeded with Credential Manager.
+
+## Steps 1 and 2. Interactive Documents redirection and Word on n5
+
+A new standard local account signed in through Remote Desktop. Explorer and
+the probe ran in the same interactive session. The account saved generated
+share credentials for `127.0.0.1` with `cmdkey`, then established the signed
+mapping without supplying a password to `net use`. The stand-in at
+`c57fe2c` negotiated SMB 3.1.1 on port 24449.
+
+After Explorer started, the probe called `SHSetKnownFolderPath` for Documents.
+Windows Shell resolved `shell:Personal` to `\\127.0.0.1\home\Documents`.
+Using the Documents path that Windows returned, the probe created a marker
+file, renamed it, and reopened it. A separate server-side read confirmed
+the renamed file contained the expected text. Persistence across another
+logon and redirection before Explorer starts remain untested.
+
+Desktop Word 16.0.20625.20108 launched in the test account. Its window showed
+“Sign in to set up Office”, followed by “Word (Unlicensed Product)” and
+“Accept the license agreement”. The save did not complete and the server
+directory contained only the marker file. The Word create, edit, save and
+reopen test needs a licensed test account. This run provides no Word rename
+trace from which to change the backend contract.
+
+The test account, profile, scheduled tasks, share and server were removed.
+The original Portal Desktop session was active on the console after the test.
 
 ## Steps 4 and 6. Moving a synthetic secret to a different SID
 

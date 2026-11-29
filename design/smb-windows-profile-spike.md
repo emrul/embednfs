@@ -1,6 +1,6 @@
 # Spike: Windows Profiles Over a Localhost SMB Server
 
-Status: [Initial n5 results, 29 November 2026](smb-windows-profile-spike-results.md). Signed UNC access and a synthetic different-SID DPAPI migration passed. Cross-machine profile and application tests remain open.
+Status: [Initial n5 results, 29 November 2026](smb-windows-profile-spike-results.md). Signed UNC access, interactive Documents redirection and synthetic different-SID DPAPI migration passed. The Word save test is awaiting an activated test account.
 Host: n5 (Windows 11 Pro for Workstations 25H2, NTFS), native MSVC toolchain;
 Hyper-V VMs on n5 for the steps that move a profile between machines (4 to 7)
 Consumer: portal-sync (`~/dev/emrul/portal-sync`)
