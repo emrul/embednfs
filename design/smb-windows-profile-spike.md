@@ -1,6 +1,6 @@
 # Spike: Windows Profiles Over a Localhost SMB Server
 
-Status: [Initial n5 results, 29 November 2026](smb-windows-profile-spike-results.md). Signed UNC access, interactive Documents redirection and synthetic different-SID DPAPI migration passed. WordCraft passed the DOCX save and reopen test on redirected Documents. LibreOffice Writer passed on a mapped drive and failed on the bare UNC path. Microsoft Word still needs an activated test account.
+Status: [Initial n5 results, 29 November 2026](smb-windows-profile-spike-results.md). Signed UNC access, interactive Documents redirection and synthetic different-SID DPAPI migration passed. WordCraft passed the DOCX save and reopen test on redirected Documents. LibreOffice Writer passed on a mapped drive and failed on the bare UNC path. Microsoft Word still needs an activated test account. The two-machine registry spike passed for a stable domain SID and for different local SIDs after offline permission translation. Step 5 of the results records the tested conditions.
 Host: n5 (Windows 11 Pro for Workstations 25H2, NTFS), native MSVC toolchain;
 Hyper-V VMs on n5 for the steps that move a profile between machines (4 to 7)
 Consumer: portal-sync (`~/dev/emrul/portal-sync`)

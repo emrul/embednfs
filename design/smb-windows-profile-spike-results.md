@@ -138,3 +138,76 @@ were removed. Windows held several disposable profiles loaded on n5 after SSH
 logout. The startup task `embednfs-1129-remove-test-profiles` targets those
 profiles by their recorded SIDs and removes itself after cleanup. Final profile
 removal awaits a normal restart. Only RDP01 was started for this experiment.
+
+## Step 5. Registry hives across two Windows desktops
+
+RDP01 and a temporary second domain member both ran Windows Server 2022
+(build 20348). Each test account was a standard user. The destination account
+signed in once to initialize its own local profile and signed out before the
+restore. RDP sign-in ran the marker checks under the user's token. The harness
+checked the SID, the interactive session ID, and the profile path against the
+path registered by Windows.
+
+The source user stored distinct phase markers under
+`HKCU\Software\EmbedHiveProbe` and the directly mounted
+`HKEY_USERS\<SID>_Classes\EmbedHiveProbe`. The latter exercises
+`UsrClass.dat` without relying on the merged classes view. Each move required
+the destination to read the preceding phase's marker in both keys and replace
+both. The return sign-in verified the second machine's edits.
+
+| Identity and restore method | Interactive result |
+| --- | --- |
+| Same domain user on both machines, original hive family | Both markers survived A → B → A and were writable at each sign-in. |
+| Different machine-local SIDs, original hive family | Both local accounts passed on their own fresh profile. After restore, RDP connected on B, but the interactive marker probe did not complete. The source marker keys granted user write access to A's SID. The exact sign-in component that failed was not isolated. |
+| Same two local accounts, offline translation of registry permissions | B read and changed both markers, and A read B's changes after reverse translation. |
+
+### Capturing a consistent copy
+
+After each sign-out the harness required the Windows profile to be unloaded,
+both per-user registry mounts to be absent, and every captured file to open
+exclusively. It copied both hive files, LOG1/LOG2, and their associated
+transaction-manager files into one archive. It compared the archive's SHA-256
+after transfer and each restored file's hash before sign-in. Backup-mode file
+copy preserved the initialized destination's file permissions. A truncated
+transfer failed digest validation while the previous complete archive remained
+available. The fixture covered interruption during transfer. A host disappearing
+before capture and a crash halfway through installing a restore still need
+recovery tests.
+
+### Translating the local user SID
+
+On a staged copy with matching hive sequence numbers, the harness used the
+Windows Offline Registry Library to walk each key. It substituted the exact
+source user SID in the owner, primary group and discretionary access entries
+where present. Other principals, access masks, key names and value data were
+preserved. It saved a new clean hive and discarded the source generation's log
+files when installing the transformed hive. On this build the regenerated
+`UsrClass.dat` changed from hive format 1.3 to 1.5.
+
+The first translation passed the marker test but cleared the discretionary
+ACL auto-inherited control bit on 116 keys in NTUSER and 144 in UsrClass.
+For each altered discretionary ACL with
+`SE_DACL_AUTO_INHERITED` already set, the harness also set
+`SE_DACL_AUTO_INHERIT_REQ` on the input to `ORSetKeySecurity`. This preserved
+the original control flags in the saved output. The forward comparison covered 1,482 keys
+and 2,564 values in NTUSER, and 612 keys and 1,052 values in UsrClass.
+After substituting the expected SID, an independent offline reader compared
+key paths, value names, types and bytes, owner, group, control flags, and the
+discretionary and system ACLs. All compared fields matched. On the return
+leg the same comparison passed for 1,520 NTUSER keys with 2,593 values and
+694 UsrClass keys with 1,209 values. The original local user then signed into
+RDP01, read the revision written on the temporary member, and changed both
+markers again.
+
+This validates two-hive continuity across clean, sequential desktop sessions.
+The fixture did not transfer the rest of AppData or exercise application
+sign-ins, SID-bearing registry value data, Windows client builds, or recovery
+from an abrupt loss of the active desktop. The work was confined to a lab
+harness and required no change to embednfs or Portal-sync.
+
+[Microsoft Offline Registry Library](https://learn.microsoft.com/en-us/windows/win32/devnotes/orsetkeysecurity)
+and [security descriptor control flags](https://learn.microsoft.com/en-us/windows/win32/secauthz/security-descriptor-control).
+
+The test accounts, profiles and staging directories were removed. The three
+existing rdpAuth hosts were verified stopped. The temporary member and its
+boot volume were both verified terminated. The run used no n5 desktop session.
