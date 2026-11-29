@@ -211,3 +211,42 @@ and [security descriptor control flags](https://learn.microsoft.com/en-us/window
 The test accounts, profiles and staging directories were removed. The three
 existing rdpAuth hosts were verified stopped. The temporary member and its
 boot volume were both verified terminated. The run used no n5 desktop session.
+
+### Abrupt loss with WordCraft open
+
+Two disposable Windows Server 2025 workgroup desktops used standard local
+accounts with different SIDs. On the source, the user redirected Documents to
+`\\127.0.0.1\home\Documents` over a signing-required SMB connection, saved a
+baseline DOCX with WordCraft 0.19.1, and signed out. The harness captured
+both unloaded registry hives and their logs. It translated the source SID on
+a staged copy and installed the hives into the initialized replacement profile
+before its recovery sign-in. The SMB server and its PortalVfs store stayed up
+throughout the test.
+
+After signing back in, the source user changed markers in both hives, set
+Explorer to show file extensions, and saved a new document revision. WordCraft
+closed and reopened the document, then replaced its text with a third, unsaved
+revision. The harness checked the live editor text, verified the saved DOCX
+against the blob hash in the Portal store, and confirmed WordCraft was running
+in the interactive session. OCI then hard-stopped the source guest. The
+replacement user signed in after OCI reported the source stopped.
+
+| What the replacement read | Observed recovery point |
+| --- | --- |
+| WordCraft document in the restored Documents folder | The revision saved during the interrupted session. The DOCX bytes matched the source copy and the published blob. |
+| Registry markers in NTUSER.DAT and UsrClass.dat | Both held the values from the previous sign-out. The replacement user could write both keys. |
+| Explorer file-extension preference | The previous sign-out value, `HideFileExt=1`. The live session had changed it to `0`. |
+| WordCraft appearance | The replacement used its default system theme. The source editor had shown dark. The fixture kept WordCraft's application directory under local AppData and transferred only the hives. |
+| Unsaved editor text | Absent from the reopened DOCX. Neither desktop had a WordCraft recovery file at the time sampled. A later autosave or application recovery snapshot would be a separate test. |
+
+The restored shell Documents path resolved directly to the share without
+reapplying redirection on the replacement. The saved file's SHA-256 was
+`2d4ffe999210a89786c853bf896267b934bccb18411dec2d7fd4bc68d4531eda` on
+both machines. This establishes separate recovery points for a published
+document and a cleanly captured registry. Remote object-store replication,
+interruption during hive installation, and a crash of the SMB server itself
+remain outside this result.
+
+OCI reported both disposable instances and their boot volumes terminated.
+The three existing rdpAuth instances were stopped. The shared n5 desktop was
+unused.
