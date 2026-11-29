@@ -176,13 +176,14 @@ method retain snapshot enumeration.
 Two release builds used the same signed Python smbprotocol client and a MemFs
 directory prepopulated with 10,000 files on macOS loopback. A 4 KiB first query
 returned 103 records on both builds. Median first-query latency across five
-warm directory opens fell from 35.66 ms to 1.24 ms. A complete scan returned
+warm directory opens fell from 35.66 ms to 1.25 ms with SMB fork revision
+`50bc6c4`. A complete scan returned
 each file and each dot entry exactly once.
 
 In a separate run, 32 directory handles on one connection each read their
 first page and stayed open. Process resident memory rose by 34,544 KiB with
-snapshots and 720 KiB with paging, measured from just before the opens. Peak
-server resident memory for those runs was 57.94 MiB and 19.98 MiB respectively.
+snapshots and 624 KiB with paging, measured from just before the opens. Peak
+server resident memory for those runs was 57.94 MiB and 22.16 MiB respectively.
 Signed queries also verified a sparse match near the end, single-entry
 continuation, restart with and without a new pattern, and retry after the
 first entry exceeded the response buffer. These measurements cover the
