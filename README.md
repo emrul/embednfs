@@ -46,7 +46,9 @@ cargo add embednfs --git https://github.com/emrul/embednfs --tag v0.6.0
 cargo add embednfs-smb --git https://github.com/emrul/embednfs --tag v0.6.0
 ```
 
-The NFS crates declare Rust 1.88. The optional SMB crate requires Rust 1.95.
+The checkout pins the development compiler in [rust-toolchain.toml](rust-toolchain.toml).
+For applications using these crates as dependencies, the declared minimum Rust
+versions are 1.88 for NFS and 1.95 for the optional SMB adapter.
 [Release notes](https://github.com/emrul/embednfs/releases/tag/v0.6.0)
 
 ## NFS quick start
