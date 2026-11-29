@@ -48,6 +48,47 @@ trace from which to change the backend contract.
 The test account, profile, scheduled tasks, share and server were removed.
 The original Portal Desktop session was active on the console after the test.
 
+### Step 2.5 follow-up with WordCraft and LibreOffice Writer
+
+On 29 November 2026 a fresh standard local user signed in to n5 through
+Remote Desktop. Explorer resolved Documents to `\\127.0.0.1\home\Documents`.
+The account mapped the share with signing required on TCP port 24449. The
+stand-in server used revision `c57fe2c` with extra logging for create
+dispositions, writes and rename replacement flags.
+
+Each editor created a DOCX, closed and reopened it, verified the original text,
+edited and saved the same file, then closed and reopened it to verify the revised
+text. WordCraft used the running desktop application's control API. Writer used
+its UNO desktop API and file URLs derived from the Windows paths.
+
+| Editor | Local NTFS | Redirected Documents (bare UNC) | Same share mapped to W: |
+|---|---|---|---|
+| WordCraft 0.19.1 portable | Passed | Passed | Not run |
+| LibreOffice Writer 26.8.3 | Passed | First Save As failed with I/O access error `0x507` | Passed |
+
+WordCraft issued two complete temporary-file writes. On initial save it wrote
+6,935 bytes to `.wordcraft-save-32348-2.tmp`, then renamed that file to
+`wc.docx` with `replace=true`. On edit it wrote 6,934 bytes to a new sibling
+temporary file and made the same rename over the existing document. Independent
+inspection of `word/document.xml` confirmed the revised marker in both the NTFS
+and server-side copies.
+
+Writer's UNC Save As failed on two attempts. A separately seeded, valid DOCX
+also failed to open through the UNC file URL with “type detection failed”.
+The controlled NTFS and drive-letter runs used hidden document windows after
+the first visible NTFS attempt encountered a close veto. On the drive-letter
+edit, Writer wrote a lock file and a temporary document, renamed the old
+document to a backup name, and renamed the new file into place. Both renames
+requested replacement. The server-side DOCX contained the revised marker.
+The mechanism behind the bare-UNC failure remains open.
+
+For an SMB adapter, preserve replacement of an existing destination during
+rename. A separate delete followed by rename would expose a gap in the save
+sequence. Both editors requested replacement in the recorded renames. The
+SMB backend contract also exposes a no-replace option, which needs a separate
+collision test. These runs used the stand-in's NTFS backend. Validation against
+PortalVfs and the Microsoft Word workload remain open.
+
 ## Steps 4 and 6. Moving a synthetic secret to a different SID
 
 Two newly created standard local accounts on n5 had different SIDs and
