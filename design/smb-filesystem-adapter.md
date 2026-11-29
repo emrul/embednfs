@@ -1,0 +1,76 @@
+# Serving Portal files over localhost SMB
+
+## Workload and ownership
+
+A signed Windows client opens a temporary sibling, writes a complete document,
+closes it, and renames it onto an existing name. Explorer also enumerates
+directories while applications hold files open. The Windows editor traces are
+in [the profile spike results](smb-windows-profile-spike-results.md).
+
+Use the SMB server for negotiation, authentication, share modes, byte-range
+locks, durable handles, signing and transport. Put storage translation in a
+separate adapter crate so NFS users keep their existing dependencies and Rust
+toolchain requirements. The tested SMB revision requires Rust 1.95. The NFS
+workspace declares 1.88.
+
+Bind each share to one admitted Portal tree, one authenticated user and the
+corresponding filesystem request context. SMB 0.8 passes paths and open
+options to its backend and supplies no per-call session identity. A share
+configured for multiple independent storage principals needs an upstream
+context-bearing interface. Keep the export root pinned and verify parent
+traversal permissions. Grant withdrawal must stop new opens, invalidate cached
+handles and quiesce outstanding operations before it acknowledges retirement.
+
+## Namespace operations
+
+Pass the destination policy to the filesystem as part of rename. RFC 8881
+section 18.26 permits compatible replacement, including an empty directory.
+SMB requests either a vacant destination or replacement of a non-directory.
+A same-name rename of an existing object succeeds. A second hard link is a
+distinct destination entry for SMB collision checks. NFS retains both names
+when both already refer to the same object.
+
+Check the destination inside the backend's namespace transaction. PortalVfs
+already holds a per-tree namespace write guard and reads the target inode.
+Reuse that read before changing manifest links, local entries or accounting.
+A lookup followed by an unconditional rename in the adapter would race with
+another creator. An unsupported policy must fail before the first mutation.
+
+## Open handles and the data path
+
+Resolve components relative to the share root on open. Retain the backend
+object handle in each SMB open, including across renames and durable reconnect.
+Reads and writes then need one data operation on that handle. Return the
+backend's Bytes directly and transfer an owned write buffer into Bytes.
+Preserve short-read and short-write counts. Serialize writer transitions for
+the affected object. Capture Portal's pre-edit state before truncation or the
+first write. The final writer close drives publication. Reconnect keeps the same
+writer alive until close or expiry. Flush must provide the requested durability.
+
+The tested SMB 0.8 read handler converts Bytes to a Vec before encoding. Its
+directory cursor collects the complete listing at first query. The adapter can
+request attributes in readdir pages to avoid one stat per entry, but bounded
+first-page memory requires a paged cursor in the SMB server itself. These are
+specific upstream performance costs. Cache invalidation and case-folded lookup
+belong with the backend's namespace changes. A path cache without generation or
+invalidation guarantees can resolve a renamed or revoked object incorrectly.
+
+## Verification and performance measurements
+
+1. Race two distinct sources to one vacant name. Exactly one rename succeeds
+   and the losing source remains. Exercise hard-link aliases and directory
+   replacement under both protocols' policies.
+2. Repeat the measured WordCraft save with PortalVfs. Check both document
+   revisions, the final namespace and the published contents after frontend
+   restart. Exercise overlapping writers, disconnected clients, grant withdrawal
+   and publication failures independently of the editor.
+3. Compare the native SMB filesystem backend, the adapter over an in-memory
+   backend, and PortalVfs on the same host with the same signing and cache
+   settings. Measure large sequential read/write throughput and CPU, small-file
+   open/rename/close latency (median and p95), and time and peak memory to
+   return the first page of a 10,000-entry directory. Record operation counts
+   per request. Keep publication latency separate from transfer throughput.
+
+[SMB backend contract](https://github.com/emrul/rust-smb-server/blob/c57fe2c/src/backend.rs)
+and [NFS RENAME](https://www.rfc-editor.org/rfc/rfc8881#section-18.26) define
+the protocol-facing semantics.
