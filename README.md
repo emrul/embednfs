@@ -3,24 +3,28 @@
 [![release](https://img.shields.io/github/v/tag/emrul/embednfs?label=release)](https://github.com/emrul/embednfs/tags)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-> This is [Emrul Islam](https://github.com/emrul)'s maintained fork of
-> [embednfs](https://github.com/PeronGH/embednfs), created by
-> [Peron (PeronGH)](https://github.com/PeronGH). See
-> [Attribution](#attribution) for details. Releases are tagged here on
-> GitHub; the `embednfs` crate on crates.io is the original author's.
+Serve an application-defined filesystem over localhost from Rust. Implement
+`FileSystem` once and choose a frontend for your client. The NFS server serves
+macOS and Linux kernel clients. The optional SMB adapter exposes a subtree
+directly to Windows applications through a UNC path.
 
-An embeddable NFSv4 server library in Rust. You implement a small filesystem trait; the library handles the wire protocol, sessions, filehandles, locking, and TCP serving over NFSv4.0 (RFC 7530), NFSv4.1 (RFC 8881), and the NFSv4.2 xattr ops (RFC 8276) — the same server speaks minor versions 0, 1, and 2 and lets the client pick.
+## How this fork differs from upstream
 
-The primary implementation target is Apple/macOS client compatibility for a localhost FUSE-replacement use case. The macOS in-kernel `mount_nfs(8)` does not advertise minor version 1, so embednfs serves NFSv4.0 on that path; Linux is served via NFSv4.1 for sessions and opt-in read-only directory delegations, with the RFC 8276 xattr ops exposed on the NFSv4.2 path.
+[Peron’s original embednfs](https://github.com/PeronGH/embednfs) provides the
+NFSv4.1 server and handle-based filesystem design. This fork adds client and
+export-management features for applications that embed the server.
 
-## Support Boundary
+| Client | Frontend | When to use it |
+| --- | --- | --- |
+| macOS | NFSv4.0 | Mount with the built-in `mount_nfs` client, which negotiates minor version 0. |
+| Linux | NFSv4.1 or v4.2 | Use v4.1 for sessions and optional read-only directory delegations. Mount with v4.2 for the RFC 8276 extended-attribute operations. |
+| Windows | SMB | Expose a subtree to one authenticated user. The signed SMB path has been exercised with WordCraft opening, saving, replacing and reopening a document. |
 
-This project currently makes two important non-promises:
-
-- It does **not** guarantee correct or robust behavior over a real network. The target deployment is localhost. Running it over non-localhost transport may work in some cases, but that is not a supported or validated use case.
-- It targets macOS first (NFSv4.0 path) and the Linux in-kernel client (NFSv4.1 path for sessions and directory delegations, NFSv4.2 path for xattrs). Other clients may work, but they are not a compatibility target.
-
-In short: the supported target is **macOS / Linux over localhost**.
+The deployment target is localhost. On NFS, an embedder can recall delegations,
+retire an export’s handles, or supply a persistent handle encoding across
+server restarts. On SMB, it can register a share, downgrade it to read-only
+while readers stay open, and retire it before reassigning the tree.
+[Windows validation and deployment details](design/smb-filesystem-adapter.md#portalvfs-acceptance-result-29-november-2026)
 
 ## Architecture
 
@@ -31,7 +35,21 @@ The workspace contains four crates.
 - **`embednfsd`** — NFSv4 server daemon powered by embednfs
 - **`embednfs-smb`** — optional SMB frontend for a single-user filesystem subtree. The embedder can register, downgrade, and retire each share independently. [Managed SMB integration](design/smb-filesystem-adapter.md#managed-share-handoff)
 
-## Quick Start
+## Use this fork
+
+The crates.io packages belong to the upstream project. To use this fork’s
+v0.6.0 API, select the crate you need from the Git tag.
+
+```bash
+cargo add embednfs --git https://github.com/emrul/embednfs --tag v0.6.0
+# For Windows shares, also add the SMB adapter.
+cargo add embednfs-smb --git https://github.com/emrul/embednfs --tag v0.6.0
+```
+
+The NFS crates declare Rust 1.88. The optional SMB crate requires Rust 1.95.
+[Release notes](https://github.com/emrul/embednfs/releases/tag/v0.6.0)
+
+## NFS quick start
 
 ```rust
 use embednfs::{MemFs, NfsServer};
@@ -58,6 +76,19 @@ mount -t nfs4 -o vers=4.1,proto=tcp,port=2049 127.0.0.1:/ /mnt/embednfs
 # Linux xattrs — use the NFSv4.2 path for RFC 8276 xattr ops.
 mount -t nfs4 -o vers=4.2,proto=tcp,port=2049 127.0.0.1:/ /mnt/embednfs
 ```
+
+## Serve a Windows share
+
+Start the SMB server on loopback and provision its SMB user. Pass the subtree’s
+root handle and that user’s storage request context to
+`register_filesystem_share`. Windows applications can then open a path such as
+`\\localhost\home\report.docx` directly over SMB. Keep the returned
+`ManagedShare` to call `downgrade().await` or `retire().await` as access changes.
+
+Use one writable adapter per tree so it can track the last writer. The adapter
+disables SMB leases and durable reconnects. The embedding application owns
+storage persistence, Windows account mapping and any registry-hive checkpoint
+or restore workflow. [Registration example and handoff contract](design/smb-filesystem-adapter.md#managed-share-handoff)
 
 ## NFSv4.1 Directory Delegations
 
@@ -198,103 +229,15 @@ The filesystem API is handle-based and models the exported filesystem rather tha
 
 ### Core Trait
 
-```rust
-use async_trait::async_trait;
-use bytes::Bytes;
-use embednfs::{
-    AccessMask, Attrs, CreateRequest, CreateResult, DirPage, FileSystem, FsCapabilities,
-    FsLimits, FsResult, FsStats, ReadResult, RequestContext, SetAttrs, WriteResult,
-    WriteStability,
-};
+The [`FileSystem` trait](crates/embednfs/src/fs.rs) defines lookup, metadata,
+paged directory reads, file I/O and namespace mutations. [`MemFs`](crates/embednfs/src/memfs/core.rs)
+is a working implementation.
 
-#[async_trait]
-pub trait FileSystem: Send + Sync + 'static {
-    type Handle: Clone + Eq + std::hash::Hash + Send + Sync + 'static;
-
-    fn root(&self) -> Self::Handle;
-
-    // Provided methods — override to advertise non-default capabilities/limits.
-    fn capabilities(&self) -> FsCapabilities {
-        FsCapabilities::default()
-    }
-    fn limits(&self) -> FsLimits {
-        FsLimits::default()
-    }
-
-    async fn statfs(&self, ctx: &RequestContext, handle: &Self::Handle) -> FsResult<FsStats>;
-    async fn getattr(&self, ctx: &RequestContext, handle: &Self::Handle) -> FsResult<Attrs>;
-    async fn access(
-        &self,
-        ctx: &RequestContext,
-        handle: &Self::Handle,
-        requested: AccessMask,
-    ) -> FsResult<AccessMask>;
-    async fn lookup(
-        &self,
-        ctx: &RequestContext,
-        parent: &Self::Handle,
-        name: &str,
-    ) -> FsResult<Self::Handle>;
-    async fn parent(
-        &self,
-        ctx: &RequestContext,
-        dir: &Self::Handle,
-    ) -> FsResult<Option<Self::Handle>>;
-    async fn readdir(
-        &self,
-        ctx: &RequestContext,
-        dir: &Self::Handle,
-        cookie: u64,
-        max_entries: u32,
-        with_attrs: bool,
-    ) -> FsResult<DirPage<Self::Handle>>;
-    async fn read(
-        &self,
-        ctx: &RequestContext,
-        handle: &Self::Handle,
-        offset: u64,
-        count: u32,
-    ) -> FsResult<ReadResult>;
-    async fn write(
-        &self,
-        ctx: &RequestContext,
-        handle: &Self::Handle,
-        offset: u64,
-        data: Bytes,
-        requested: WriteStability,
-    ) -> FsResult<WriteResult>;
-    async fn create(
-        &self,
-        ctx: &RequestContext,
-        parent: &Self::Handle,
-        name: &str,
-        req: CreateRequest,
-    ) -> FsResult<CreateResult<Self::Handle>>;
-    async fn remove(
-        &self,
-        ctx: &RequestContext,
-        parent: &Self::Handle,
-        name: &str,
-    ) -> FsResult<()>;
-    async fn rename(
-        &self,
-        ctx: &RequestContext,
-        from_dir: &Self::Handle,
-        from_name: &str,
-        to_dir: &Self::Handle,
-        to_name: &str,
-        request: RenameRequest<'_, Self::Handle>,
-    ) -> FsResult<()>;
-    async fn setattr(
-        &self,
-        ctx: &RequestContext,
-        handle: &Self::Handle,
-        attrs: &SetAttrs,
-    ) -> FsResult<Attrs>;
-}
-```
-
-Key points:
+When migrating a backend to v0.6.0, forward the full `RenameRequest`. Check
+the destination replacement policy and any expected source handle atomically
+with the rename. An SMB client can hold a file open after another actor moves
+it and reuses its old name. In that case, return `FsError::Stale` so the open
+client cannot rename the replacement. [Filesystem migration](design/smb-filesystem-adapter.md#filesystem-migration)
 
 - `Handle` is opaque backend identity. It is not the NFS wire handle and not the exported `fileid`.
 - `Attrs` carries the exported metadata view. The stable NFS identity is the `(fsid, fileid)` pair; `fileid` only needs to be unique within its `fsid`.
@@ -310,7 +253,8 @@ The server will use these when present:
 - `Symlinks` for `CREATE symlink` and `READLINK`
 - `HardLinks` for `LINK`
 - `CommitSupport` for explicit `COMMIT`
-- `OpenLifecycle` for OPEN/CLOSE lifecycle notifications (each open reports write access; each close reports whether it was the last writer)
+- `OpenLifecycle` for write-open and final-writer notifications
+- `PersistentHandles` for backend-defined NFS filehandles that survive server restart
 
 If an extension trait is absent, the server returns the appropriate NFS unsupported/type errors and does not advertise the feature where that matters.
 
@@ -394,18 +338,9 @@ Many of the protocol conformance tests are adapted from the maintained `pynfs` t
 
 ## Attribution
 
-embednfs was created by [Peron (PeronGH)](https://github.com/PeronGH); the
-original project lives at
-[PeronGH/embednfs](https://github.com/PeronGH/embednfs) and is published on
-crates.io as `embednfs`, `embednfs-proto`, and `embednfsd`. This fork builds on
-that work — the protocol core, filesystem traits, and macOS/Linux client
-compatibility are Peron's design — and extends it with, among other things,
-runtime server lifecycle control (permanent handle retirement, truthful
-write-delegation recall, boot-scoped filehandles) and the `FsError::Delay`
-backend contract.
-
-The MIT license and the original copyright notice are preserved unchanged in
-[LICENSE](LICENSE).
+[Peron (PeronGH)](https://github.com/PeronGH) created embednfs and published
+the original NFS server, protocol crate and daemon. [Emrul Islam](https://github.com/emrul)
+maintains this fork. [Original repository](https://github.com/PeronGH/embednfs)
 
 ## License
 
