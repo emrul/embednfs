@@ -38,7 +38,7 @@ impl MemFs {
             Inode {
                 attrs: root_attrs,
                 parent: None,
-                data: InodeData::Directory(HashMap::new()),
+                data: InodeData::Directory(Default::default()),
                 xattrs: HashMap::new(),
             },
         );

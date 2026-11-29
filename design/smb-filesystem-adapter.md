@@ -160,3 +160,31 @@ Peak resident memory was 56, 87 and 99 MiB. The close result points to
 Portal publication as the next place to profile for editor latency. The
 workstation was shared, and the single-client run leaves concurrent capacity,
 large-directory memory and first-page latency unmeasured.
+
+## Paged directory enumeration
+
+The SMB adapter asks the filesystem for at most 128 entries per page, including
+attributes. Each directory open retains its pattern, a continuation cookie and
+unconsumed entries from the current page. The cookie advances over filtered
+entries, and an overflowing first record stays pending for the client's retry.
+A restart discards the cursor and begins at the start. The in-memory reference
+filesystem maintains names in lexical order so the first page requires no
+directory-wide sort. Its positional cookies still require skipping earlier
+entries on later pages. Backends implementing only the original SMB listing
+method retain snapshot enumeration.
+
+Two release builds used the same signed Python smbprotocol client and a MemFs
+directory prepopulated with 10,000 files on macOS loopback. A 4 KiB first query
+returned 103 records on both builds. Median first-query latency across five
+warm directory opens fell from 35.66 ms to 1.24 ms. A complete scan returned
+each file and each dot entry exactly once.
+
+In a separate run, 32 directory handles on one connection each read their
+first page and stayed open. Process resident memory rose by 34,544 KiB with
+snapshots and 720 KiB with paging, measured from just before the opens. Peak
+server resident memory for those runs was 57.94 MiB and 19.98 MiB respectively.
+Signed queries also verified a sparse match near the end, single-entry
+continuation, restart with and without a new pattern, and retry after the
+first entry exceeded the response buffer. These measurements cover the
+adapter over MemFs. Native snapshot backends and Portal have different
+storage costs.

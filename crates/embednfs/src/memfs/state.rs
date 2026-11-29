@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use bytes::Bytes;
 
@@ -17,6 +17,6 @@ pub(super) struct Inode {
 
 pub(super) enum InodeData {
     File(Vec<u8>),
-    Directory(HashMap<String, u64>),
+    Directory(BTreeMap<String, u64>),
     Symlink(String),
 }

@@ -116,9 +116,6 @@ impl FileSystem for MemFs {
             _ => return Err(FsError::NotDirectory),
         };
 
-        let mut names: Vec<_> = entries.iter().collect();
-        names.sort_by(|a, b| a.0.cmp(b.0));
-
         let start = if cookie == 0 {
             0
         } else {
@@ -130,8 +127,8 @@ impl FileSystem for MemFs {
             max_entries as usize
         };
 
-        let mut page = Vec::with_capacity(limit.min(names.len().saturating_sub(start)));
-        for (idx, (name, child)) in names.into_iter().skip(start).take(limit).enumerate() {
+        let mut page = Vec::with_capacity(limit.min(entries.len().saturating_sub(start)));
+        for (idx, (name, child)) in entries.iter().skip(start).take(limit).enumerate() {
             let child_inode = inner.inodes.get(child).ok_or(FsError::Stale)?;
             page.push(DirEntry {
                 name: name.clone(),
@@ -246,7 +243,7 @@ impl FileSystem for MemFs {
             parent: Some(*parent),
             data: match req.kind {
                 CreateKind::File => InodeData::File(Vec::new()),
-                CreateKind::Directory => InodeData::Directory(HashMap::new()),
+                CreateKind::Directory => InodeData::Directory(Default::default()),
             },
             xattrs: HashMap::new(),
         };

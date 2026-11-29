@@ -6,7 +6,7 @@ use crate::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use embednfs::{FileSystem, FsId, RequestContext, SetAttrs, SetTime, WriteStability};
-use smb_server::{DirEntry, FileInfo, FileTimes, Handle, SmbError, SmbResult};
+use smb_server::{DirEntry, DirectoryPage, FileInfo, FileTimes, Handle, SmbError, SmbResult};
 use std::sync::Arc;
 
 pub(crate) struct OpenFile<F: FileSystem> {
@@ -147,44 +147,66 @@ impl<F: FileSystem> Handle for OpenFile<F> {
         Ok(())
     }
     async fn list_dir(&self, pattern: Option<&str>) -> SmbResult<Vec<DirEntry>> {
-        let mut matcher = NamePattern::new(pattern, self.fs.capabilities().case_sensitive);
-        let mut cookie = 0;
         let mut entries = Vec::new();
+        let mut cookie = 0;
         loop {
-            let page = self
-                .fs
-                .readdir(&self.context, &self.h, cookie, 256, true)
-                .await
-                .map_err(error)?;
-            let previous = cookie;
-            for entry in page.entries {
-                cookie = entry.cookie;
-                if !matcher.matches(&entry.name) {
-                    continue;
-                }
-                let a = match entry.attrs {
-                    Some(a) => a,
-                    None => self
-                        .fs
-                        .getattr(&self.context, &entry.handle)
-                        .await
-                        .map_err(error)?,
-                };
-                if a.fsid == self.fsid {
-                    entries.push(DirEntry {
-                        info: info(entry.name, a),
-                    });
-                }
-            }
-            if page.eof {
+            let page = self.list_dir_page(pattern, cookie, 128).await?;
+            entries.extend(page.entries);
+            let Some(next) = page.next_cookie else {
                 return Ok(entries);
+            };
+            cookie = next;
+        }
+    }
+
+    async fn list_dir_page(
+        &self,
+        pattern: Option<&str>,
+        cookie: u64,
+        limit: u32,
+    ) -> SmbResult<DirectoryPage> {
+        let page = self
+            .fs
+            .readdir(&self.context, &self.h, cookie, limit.clamp(1, 128), true)
+            .await
+            .map_err(error)?;
+        let next_cookie = if page.eof {
+            None
+        } else {
+            Some(
+                page.entries
+                    .last()
+                    .map(|e| e.cookie)
+                    .filter(|next| *next != 0 && *next != cookie)
+                    .ok_or_else(|| {
+                        SmbError::Io(std::io::Error::other("directory cursor failed to advance"))
+                    })?,
+            )
+        };
+        let mut matcher = NamePattern::new(pattern, self.fs.capabilities().case_sensitive);
+        let mut entries = Vec::with_capacity(page.entries.len());
+        for entry in page.entries {
+            if !matcher.matches(&entry.name) {
+                continue;
             }
-            if previous == cookie {
-                return Err(SmbError::Io(std::io::Error::other(
-                    "directory cursor failed to advance",
-                )));
+            let attrs = match entry.attrs {
+                Some(attrs) => attrs,
+                None => self
+                    .fs
+                    .getattr(&self.context, &entry.handle)
+                    .await
+                    .map_err(error)?,
+            };
+            if attrs.fsid == self.fsid {
+                entries.push(DirEntry {
+                    info: info(entry.name, attrs),
+                });
             }
         }
+        Ok(DirectoryPage {
+            entries,
+            next_cookie,
+        })
     }
     async fn dir_is_empty(&self) -> SmbResult<bool> {
         let page = self
@@ -207,5 +229,70 @@ impl<F: FileSystem> Handle for OpenFile<F> {
             .await
             .map_err(error)?
             .link_count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use embednfs::{CreateKind, CreateRequest, MemFs};
+
+    #[tokio::test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report mismatches, while setup and I/O errors propagate to the test runner."
+    )]
+    async fn filtered_pages_resume_after_the_last_examined_entry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fs = Arc::new(MemFs::new());
+        let context = Arc::new(RequestContext::anonymous());
+        let root = fs.root();
+        let fsid = fs.getattr(&context, &root).await?.fsid;
+        for name in ["a", "b", "c.txt", "d", "e.txt"] {
+            let _ = fs
+                .create(
+                    &context,
+                    &root,
+                    name,
+                    CreateRequest {
+                        kind: CreateKind::File,
+                        attrs: SetAttrs::default(),
+                    },
+                )
+                .await?;
+        }
+        let dir = OpenFile {
+            fs,
+            context,
+            h: root,
+            fsid,
+            name: String::new(),
+            writer: None,
+        };
+        let pattern = Some("*.txt");
+        let first = dir.list_dir_page(pattern, 0, 2).await?;
+        assert!(first.entries.is_empty());
+        let cookie = first.next_cookie.ok_or("expected a continuation")?;
+        let second = dir.list_dir_page(pattern, cookie, 2).await?;
+        assert_eq!(second.entries.len(), 1);
+        assert_eq!(
+            second.entries.first().map(|e| e.info.name.as_str()),
+            Some("c.txt")
+        );
+        let last = dir
+            .list_dir_page(
+                pattern,
+                second.next_cookie.ok_or("expected another page")?,
+                2,
+            )
+            .await?;
+        assert_eq!(
+            last.entries.first().map(|e| e.info.name.as_str()),
+            Some("e.txt")
+        );
+        assert!(last.next_cookie.is_none());
+        let restarted = dir.list_dir_page(pattern, 0, 2).await?;
+        assert_eq!(restarted.next_cookie, Some(cookie));
+        Ok(())
     }
 }
