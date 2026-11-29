@@ -608,17 +608,18 @@ async fn replace_file_respects_directory_and_alias_semantics() {
         .await
         .unwrap()
         .handle;
-    fs.create(
-        &ctx,
-        &root,
-        "dir",
-        CreateRequest {
-            kind: CreateKind::Directory,
-            attrs: SetAttrs::default(),
-        },
-    )
-    .await
-    .unwrap();
+    let _ = fs
+        .create(
+            &ctx,
+            &root,
+            "dir",
+            CreateRequest {
+                kind: CreateKind::Directory,
+                attrs: SetAttrs::default(),
+            },
+        )
+        .await
+        .unwrap();
     assert_eq!(
         fs.rename(&ctx, &root, "a", &root, "dir", RenameMode::ReplaceFile)
             .await,

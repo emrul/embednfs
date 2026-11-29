@@ -1,0 +1,342 @@
+//! SMB shares backed by embednfs filesystem object handles.
+//!
+//! A share is rooted at one filesystem and runs with one storage principal.
+//! Provision its SMB user on the server before serving it.
+
+mod handle;
+mod lifecycle;
+mod metadata;
+mod pattern;
+
+use async_trait::async_trait;
+use embednfs::{
+    AccessMask, Attrs, CreateKind, CreateRequest, FileSystem, FsError, FsId, ObjectType,
+    RenameMode, RequestContext, SetAttrs,
+};
+use handle::OpenFile;
+use lifecycle::Writers;
+use metadata::error;
+pub use smb_server::{Access, Share, SmbServer};
+use smb_server::{
+    BackendCapabilities, Handle, OpenAction, OpenIntent, OpenOptions, ShareBackend, SmbError,
+    SmbPath, SmbResult, VolumeInfo,
+};
+use std::sync::Arc;
+
+/// Export one filesystem subtree to one authenticated SMB user. Each open
+/// retains a stable backend object handle. Leases and durable reconnects
+/// are disabled because external backend changes have no SMB recall hook.
+///
+/// The embedder must retire the share before reassigning its backing tree or
+/// identity. Use one adapter per writable tree so writer accounting covers
+/// every open of that tree.
+pub async fn filesystem_share<F: FileSystem>(
+    name: &str,
+    user: &str,
+    access: Access,
+    fs: Arc<F>,
+    root: F::Handle,
+    context: RequestContext,
+) -> SmbResult<Share> {
+    let attrs = fs.getattr(&context, &root).await.map_err(error)?;
+    if attrs.object_type != ObjectType::Directory {
+        return Err(SmbError::NotADirectory);
+    }
+    let backend = Backend {
+        fs,
+        root,
+        fsid: attrs.fsid,
+        context: Arc::new(context),
+        writers: Writers::default(),
+        writable: access.allows_write(),
+        name: name.into(),
+    };
+    Ok(Share::new(name, backend)
+        .user(user, access)
+        .leases(false)
+        .durable_handles(false))
+}
+
+struct Backend<F: FileSystem> {
+    fs: Arc<F>,
+    root: F::Handle,
+    fsid: FsId,
+    context: Arc<RequestContext>,
+    writers: Writers<F>,
+    writable: bool,
+    name: String,
+}
+
+impl<F: FileSystem> Backend<F> {
+    async fn require(&self, h: &F::Handle, mask: AccessMask) -> SmbResult<()> {
+        let granted = self
+            .fs
+            .access(&self.context, h, mask)
+            .await
+            .map_err(error)?;
+        if !granted.contains(mask) {
+            return Err(SmbError::AccessDenied);
+        }
+        Ok(())
+    }
+
+    async fn parent<'a>(&self, path: &'a SmbPath) -> SmbResult<(F::Handle, &'a str)> {
+        let (name, dirs) = path
+            .components()
+            .split_last()
+            .ok_or(SmbError::NameInvalid)?;
+        let mut current = self.root.clone();
+        for dir in dirs {
+            self.require(&current, AccessMask::LOOKUP).await?;
+            current = self
+                .fs
+                .lookup(&self.context, &current, dir)
+                .await
+                .map_err(|e| {
+                    if e == FsError::NotFound {
+                        SmbError::PathNotFound
+                    } else {
+                        error(e)
+                    }
+                })?;
+            let attrs = self
+                .fs
+                .getattr(&self.context, &current)
+                .await
+                .map_err(error)?;
+            self.check_volume(&attrs)?;
+            if attrs.object_type != ObjectType::Directory {
+                return Err(SmbError::NotADirectory);
+            }
+        }
+        self.require(&current, AccessMask::LOOKUP).await?;
+        Ok((current, name))
+    }
+
+    fn check_volume(&self, a: &Attrs) -> SmbResult<()> {
+        if a.fsid != self.fsid {
+            return Err(SmbError::NotSameDevice);
+        }
+        Ok(())
+    }
+
+    async fn target(
+        &self,
+        path: &SmbPath,
+        opts: OpenOptions,
+    ) -> SmbResult<(F::Handle, Attrs, OpenAction)> {
+        if path.is_root() {
+            if matches!(opts.intent, OpenIntent::Create) {
+                return Err(SmbError::Exists);
+            }
+            let a = self
+                .fs
+                .getattr(&self.context, &self.root)
+                .await
+                .map_err(error)?;
+            return Ok((self.root.clone(), a, OpenAction::Opened));
+        }
+        let (parent, name) = self.parent(path).await?;
+        let may_create = matches!(
+            opts.intent,
+            OpenIntent::Create | OpenIntent::OpenOrCreate | OpenIntent::OverwriteOrCreate
+        );
+        let found = self.fs.lookup(&self.context, &parent, name).await;
+        let h = match found {
+            Ok(_) if matches!(opts.intent, OpenIntent::Create) => return Err(SmbError::Exists),
+            Ok(h) => h,
+            Err(FsError::NotFound) if may_create => {
+                if !self.writable {
+                    return Err(SmbError::AccessDenied);
+                }
+                self.require(&parent, AccessMask::MODIFY | AccessMask::EXTEND)
+                    .await?;
+                let kind = if opts.directory {
+                    CreateKind::Directory
+                } else {
+                    CreateKind::File
+                };
+                match self
+                    .fs
+                    .create(
+                        &self.context,
+                        &parent,
+                        name,
+                        CreateRequest {
+                            kind,
+                            attrs: SetAttrs::default(),
+                        },
+                    )
+                    .await
+                {
+                    Ok(created) => return Ok((created.handle, created.attrs, OpenAction::Created)),
+                    Err(FsError::AlreadyExists) if !matches!(opts.intent, OpenIntent::Create) => {
+                        self.fs
+                            .lookup(&self.context, &parent, name)
+                            .await
+                            .map_err(error)?
+                    }
+                    Err(e) => return Err(error(e)),
+                }
+            }
+            Err(e) => return Err(error(e)),
+        };
+        let attrs = self.fs.getattr(&self.context, &h).await.map_err(error)?;
+        Ok((h, attrs, OpenAction::Opened))
+    }
+}
+
+#[async_trait]
+impl<F: FileSystem> ShareBackend for Backend<F> {
+    async fn open(
+        &self,
+        path: &SmbPath,
+        opts: OpenOptions,
+    ) -> SmbResult<(Box<dyn Handle>, OpenAction)> {
+        let truncate = matches!(
+            opts.intent,
+            OpenIntent::Truncate | OpenIntent::OverwriteOrCreate
+        );
+        if !matches!(
+            opts.intent,
+            OpenIntent::Open
+                | OpenIntent::Create
+                | OpenIntent::OpenOrCreate
+                | OpenIntent::OverwriteOrCreate
+                | OpenIntent::Truncate
+        ) {
+            return Err(SmbError::NotSupported);
+        }
+        if !self.writable
+            && (opts.write
+                || opts.write_attributes
+                || opts.delete_on_close
+                || truncate
+                || matches!(opts.intent, OpenIntent::Create))
+        {
+            return Err(SmbError::AccessDenied);
+        }
+        if opts.directory && (truncate || opts.non_directory) {
+            return Err(SmbError::NameInvalid);
+        }
+        let (h, attrs, mut action) = self.target(path, opts).await?;
+        self.check_volume(&attrs)?;
+        let directory = attrs.object_type == ObjectType::Directory;
+        if directory && (opts.non_directory || truncate) {
+            return Err(SmbError::IsDirectory);
+        }
+        if opts.directory && !directory {
+            return Err(SmbError::NotADirectory);
+        }
+        if attrs.object_type == ObjectType::Symlink {
+            return Err(SmbError::NotSupported);
+        }
+        let mut requested = AccessMask::NONE;
+        if opts.read {
+            requested |= AccessMask::READ
+        }
+        if opts.write || truncate {
+            requested |= AccessMask::MODIFY | AccessMask::EXTEND
+        }
+        self.require(&h, requested).await?;
+        let writer = if (opts.write || truncate) && !directory {
+            self.writers
+                .open(&self.fs, &self.context, &h)
+                .await
+                .map_err(error)?
+        } else {
+            None
+        };
+        if truncate && action == OpenAction::Opened {
+            let _ = self
+                .fs
+                .setattr(
+                    &self.context,
+                    &h,
+                    &SetAttrs {
+                        size: Some(0),
+                        ..SetAttrs::default()
+                    },
+                )
+                .await
+                .map_err(error)?;
+            action = OpenAction::Overwritten;
+        }
+        let handle = OpenFile {
+            fs: self.fs.clone(),
+            context: self.context.clone(),
+            h,
+            fsid: self.fsid,
+            name: path.file_name().unwrap_or(&self.name).into(),
+            writer,
+        };
+        Ok((Box::new(handle), action))
+    }
+
+    async fn unlink(&self, path: &SmbPath) -> SmbResult<()> {
+        if !self.writable {
+            return Err(SmbError::AccessDenied);
+        }
+        let (p, n) = self.parent(path).await?;
+        self.require(&p, AccessMask::MODIFY).await?;
+        self.fs.remove(&self.context, &p, n).await.map_err(error)
+    }
+
+    async fn rename(&self, from: &SmbPath, to: &SmbPath, replace: bool) -> SmbResult<()> {
+        if !self.writable {
+            return Err(SmbError::AccessDenied);
+        }
+        let (p, n) = self.parent(from).await?;
+        let (dest, target) = to.components().split_last().ok_or(SmbError::NameInvalid)?;
+        let dest_parent = if from
+            .components()
+            .split_last()
+            .is_some_and(|(_, parent)| parent == target)
+        {
+            p.clone()
+        } else {
+            self.parent(to).await?.0
+        };
+        self.require(&p, AccessMask::MODIFY).await?;
+        if p != dest_parent {
+            self.require(&dest_parent, AccessMask::MODIFY | AccessMask::EXTEND)
+                .await?;
+        }
+        self.fs
+            .rename(
+                &self.context,
+                &p,
+                n,
+                &dest_parent,
+                dest,
+                if replace {
+                    RenameMode::ReplaceFile
+                } else {
+                    RenameMode::NoReplace
+                },
+            )
+            .await
+            .map_err(error)
+    }
+
+    fn capabilities(&self) -> BackendCapabilities {
+        let mut caps = BackendCapabilities::default();
+        caps.is_read_only = !self.writable;
+        caps.case_sensitive = self.fs.capabilities().case_sensitive;
+        caps
+    }
+
+    async fn volume_info(&self) -> SmbResult<VolumeInfo> {
+        let s = self
+            .fs
+            .statfs(&self.context, &self.root)
+            .await
+            .map_err(error)?;
+        let mut v = VolumeInfo::default();
+        v.total_allocation_units = s.total_bytes / 4096;
+        v.actual_available_allocation_units = s.free_bytes / 4096;
+        v.caller_available_allocation_units = s.avail_bytes / 4096;
+        v.max_name_length = self.fs.limits().max_name_bytes;
+        Ok(v)
+    }
+}

@@ -45,7 +45,9 @@ backend's Bytes directly and transfer an owned write buffer into Bytes.
 Preserve short-read and short-write counts. Serialize writer transitions for
 the affected object. Capture Portal's pre-edit state before truncation or the
 first write. The final writer close drives publication. Reconnect keeps the same
-writer alive until close or expiry. Flush must provide the requested durability.
+writer alive until close or expiry. The first adapter disables leases and durable
+reconnects pending invalidation and retirement support. Flush must provide
+the requested durability.
 
 The tested SMB 0.8 read handler converts Bytes to a Vec before encoding. Its
 directory cursor collects the complete listing at first query. The adapter can
@@ -74,3 +76,18 @@ invalidation guarantees can resolve a renamed or revoked object incorrectly.
 [SMB backend contract](https://github.com/emrul/rust-smb-server/blob/c57fe2c/src/backend.rs)
 and [NFS RENAME](https://www.rfc-editor.org/rfc/rfc8881#section-18.26) define
 the protocol-facing semantics.
+
+## PortalVfs acceptance result, 29 November 2026
+
+WordCraft 0.19.1 on n5 saved an original document to redirected Documents on
+a signed UNC share, reopened it, replaced it with a revised document and
+reopened the revision. After shutdown and restart of the Portal server with
+the same data directory, a fresh WordCraft process reopened the revised text.
+The client copy was 6,933 bytes. Its BLAKE3 digest matched the final inode's
+stored blob hash, and Documents contained only `portal.docx`.
+
+The client ran on Windows and the server on macOS through an SSH tunnel.
+This run establishes editor and persistence behavior. Throughput, CPU and
+directory memory measurements require the same-host comparison above. The
+tested SMB server also discards the backend error on explicit CLOSE. A failed
+Portal publication must reach the client before this path is production-ready.
