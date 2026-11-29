@@ -705,6 +705,17 @@ pub trait PersistentHandles<H>: Send + Sync {
     async fn decode_handle(&self, bytes: &[u8]) -> FsResult<H>;
 }
 
+/// Destination semantics for one atomic namespace rename.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenameMode {
+    /// Replace compatible targets, including empty directories. Hard-link aliases are a no-op.
+    ReplaceCompatible,
+    /// Replace an existing non-directory entry. Moving onto a second link removes the source name.
+    ReplaceFile,
+    /// Fail with [`FsError::AlreadyExists`] when a distinct destination entry exists.
+    NoReplace,
+}
+
 /// Core filesystem trait implemented by embedders.
 #[async_trait]
 pub trait FileSystem: Send + Sync + 'static {
@@ -795,7 +806,9 @@ pub trait FileSystem: Send + Sync + 'static {
     async fn remove(&self, ctx: &RequestContext, parent: &Self::Handle, name: &str)
     -> FsResult<()>;
 
-    /// Renames or moves an entry.
+    /// Renames or moves an entry, applying `mode` atomically with the move.
+    /// Renaming an existing entry to itself succeeds. Backends unable to
+    /// guarantee the requested policy return [`FsError::Unsupported`] before mutation.
     async fn rename(
         &self,
         ctx: &RequestContext,
@@ -803,6 +816,7 @@ pub trait FileSystem: Send + Sync + 'static {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
+        mode: RenameMode,
     ) -> FsResult<()>;
 
     /// Applies attribute updates and returns the resulting attrs.

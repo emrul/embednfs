@@ -319,6 +319,7 @@ impl FileSystem for MemFs {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
+        mode: crate::RenameMode,
     ) -> FsResult<()> {
         let mut inner = self.inner.write().await;
 
@@ -352,12 +353,23 @@ impl FileSystem for MemFs {
             }
         };
 
-        if replaced == Some(child_id) {
+        if replaced == Some(child_id)
+            && (mode == crate::RenameMode::ReplaceCompatible
+                || (from_dir == to_dir && from_name == to_name))
+        {
             return Ok(());
         }
 
         if let Some(replaced_id) = replaced {
+            if mode == crate::RenameMode::NoReplace {
+                return Err(FsError::AlreadyExists);
+            }
             let replaced_inode = inner.inodes.get(&replaced_id).ok_or(FsError::Stale)?;
+            if mode == crate::RenameMode::ReplaceFile
+                && replaced_inode.attrs.object_type == ObjectType::Directory
+            {
+                return Err(FsError::AccessDenied);
+            }
             match (
                 child_type,
                 replaced_inode.attrs.object_type,

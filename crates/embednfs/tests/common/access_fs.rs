@@ -219,9 +219,10 @@ impl FileSystem for AccessPolicyFs {
         from_name: &str,
         to_dir: &Self::Handle,
         to_name: &str,
+        mode: embednfs::RenameMode,
     ) -> FsResult<()> {
         self.inner
-            .rename(ctx, from_dir, from_name, to_dir, to_name)
+            .rename(ctx, from_dir, from_name, to_dir, to_name, mode)
             .await
     }
     async fn setattr(

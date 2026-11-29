@@ -590,7 +590,14 @@ impl<F: FileSystem> NfsServer<F> {
         let from_handle = self.resolve_backend_handle(from_dir).await?;
         let to_handle = self.resolve_backend_handle(to_dir).await?;
         self.fs
-            .rename(ctx, &from_handle, from_name, &to_handle, to_name)
+            .rename(
+                ctx,
+                &from_handle,
+                from_name,
+                &to_handle,
+                to_name,
+                crate::RenameMode::ReplaceCompatible,
+            )
             .await
     }
 
