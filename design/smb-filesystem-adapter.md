@@ -121,3 +121,20 @@ Explicit CLOSE must return the mapped error after retiring the file ID and
 releasing locks. Check the previous published bytes and recoverable draft, then
 exercise the editor's response. Disconnect and expiry must record failures
 through server diagnostics.
+
+## Publication failure verified, 29 November 2026
+
+The adapter pins the local SMB fork at `8d75c3a`. Its signed dispatcher
+regression injects disk-full on backend CLOSE after successful WRITE and
+FLUSH. The client verifies the error signature, a repeated CLOSE observes
+a retired file ID, and the path can be reopened.
+
+A separate signed loopback test used two SMB writers on a real Portal tree.
+After writing and flushing a revision, the fixture rejected enqueue and
+refresh operations on the disposable SQLite publication queue. The first
+writer closed successfully. Final-writer CLOSE returned
+`STATUS_UNEXPECTED_IO_ERROR` and the inode still referred to the prior
+published digest. After removing the fault, opening and closing a writer
+published the previously saved draft. A fresh read and the stored BLAKE3
+digest both matched the revised bytes. Editor behavior on this failure and
+managed-grant retirement remain separate acceptance cases.
