@@ -205,7 +205,10 @@ fell by 43.5%. At 64 KiB and depths 4 and 16, the roughly 3% throughput
 differences are small for three runs, though server CPU per GiB fell at both
 depths. These figures cover the native filesystem backend and the shared SMB
 response path. Portal publication and Windows application save times were
-outside the measurement.
+outside the measurement. The published harness also passed a separate smoke
+run. Some repeat smoke runs returned Windows system error 53 while creating
+the alternate-port mapping, before SMB negotiation. All 36 timed samples
+completed successfully.
 
 ## Paged directory enumeration
 
