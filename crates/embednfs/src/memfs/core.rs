@@ -16,6 +16,10 @@ use super::state::{Inode, InodeData};
 impl FileSystem for MemFs {
     type Handle = u64;
 
+    fn cache_domain(&self) -> Option<&std::sync::Arc<crate::CacheDomain<u64>>> {
+        self.cache.as_ref()
+    }
+
     fn root(&self) -> Self::Handle {
         1
     }
@@ -189,6 +193,7 @@ impl FileSystem for MemFs {
         data: Bytes,
         _requested: WriteStability,
     ) -> FsResult<WriteResult> {
+        let _guard = self.reserve(handle).await?;
         let mut inner = self.inner.write().await;
         let inode = inner.inodes.get_mut(handle).ok_or(FsError::Stale)?;
         match &mut inode.data {
@@ -218,6 +223,7 @@ impl FileSystem for MemFs {
         req: CreateRequest,
     ) -> FsResult<CreateResult<Self::Handle>> {
         let new_id = self.next_id();
+        let _guard = self.reserve(parent).await?;
         let mut inner = self.inner.write().await;
 
         {
@@ -280,7 +286,7 @@ impl FileSystem for MemFs {
         parent: &Self::Handle,
         name: &str,
     ) -> FsResult<()> {
-        let mut inner = self.inner.write().await;
+        let (mut inner, _guards) = self.namespace_write(&[(*parent, name)]).await?;
         let child_id = {
             let parent_inode = inner.inodes.get(parent).ok_or(FsError::Stale)?;
             match &parent_inode.data {
@@ -318,7 +324,9 @@ impl FileSystem for MemFs {
         to_name: &str,
         request: crate::RenameRequest<'_, Self::Handle>,
     ) -> FsResult<()> {
-        let mut inner = self.inner.write().await;
+        let (mut inner, _guards) = self
+            .namespace_write(&[(*from_dir, from_name), (*to_dir, to_name)])
+            .await?;
 
         let child_id = {
             let from_inode = inner.inodes.get(from_dir).ok_or(FsError::Stale)?;
@@ -440,6 +448,7 @@ impl FileSystem for MemFs {
         handle: &Self::Handle,
         attrs: &SetAttrs,
     ) -> FsResult<Attrs> {
+        let _guard = self.reserve(handle).await?;
         let mut inner = self.inner.write().await;
         let inode = inner.inodes.get_mut(handle).ok_or(FsError::Stale)?;
         self.apply_setattrs(inode, attrs)?;

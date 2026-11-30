@@ -23,7 +23,7 @@ pub use fs::{
 pub use identity::NfsServerIdentity;
 pub use memfs::MemFs;
 pub use server::{
-    AuthPolicy, DelegationConfig, DirectoryMutation, IdMapper, NfsServer, NfsServerBuilder,
-    NfsServerControl, NumericIdMapper,
+    AuthPolicy, CacheDomain, CacheMutation, DelegationConfig, DirectoryMutation, IdMapper,
+    NfsServer, NfsServerBuilder, NfsServerControl, NumericIdMapper, ReadCacheGrant,
 };
 pub use session::InvalidationCounts;

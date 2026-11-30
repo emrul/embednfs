@@ -39,8 +39,29 @@ impl<F: FileSystem> OpenFile<F> {
         Ok(result.written)
     }
 }
+struct Grant<H: Eq + std::hash::Hash>(embednfs::ReadCacheGrant<H>);
+
+impl<H: Clone + Eq + std::hash::Hash + Send + Sync + 'static> smb_server::ReadLeaseAdmission
+    for Grant<H>
+{
+    fn subscribe(self: Box<Self>, invalidate: Arc<dyn Fn() + Send + Sync>) -> Box<dyn Send + Sync> {
+        Box::new(self.0.subscribe(invalidate))
+    }
+}
+
 #[async_trait]
 impl<F: FileSystem> Handle for OpenFile<F> {
+    fn cache_admission(&self) -> smb_server::CacheAdmission {
+        match self
+            .fs
+            .cache_domain()
+            .and_then(|domain| domain.try_read_grant(self.h.clone()))
+        {
+            Some(grant) => smb_server::CacheAdmission::Read(Box::new(Grant(grant))),
+            None => smb_server::CacheAdmission::Unavailable,
+        }
+    }
+
     async fn read(&self, offset: u64, len: u32) -> SmbResult<Bytes> {
         Ok(self
             .fs
@@ -242,6 +263,79 @@ impl<F: FileSystem> Handle for OpenFile<F> {
 mod tests {
     use super::*;
     use embednfs::{CreateKind, CreateRequest, MemFs};
+
+    #[tokio::test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Assertions check cache admission while setup errors propagate."
+    )]
+    async fn hard_link_publication_breaks_the_open_once_and_fences_regrant()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let fs = Arc::new(MemFs::with_cache_domain());
+        let context = Arc::new(RequestContext::anonymous());
+        let root = fs.root();
+        let created = fs
+            .create(
+                &context,
+                &root,
+                "document",
+                CreateRequest {
+                    kind: CreateKind::File,
+                    attrs: SetAttrs::default(),
+                },
+            )
+            .await?;
+        fs.hard_links()
+            .ok_or("expected hard links")?
+            .link(&context, &created.handle, &root, "alias")
+            .await?;
+        let open = OpenFile {
+            writable: Arc::new(crate::WriteAccess::new(false)),
+            fs: fs.clone(),
+            context: context.clone(),
+            h: created.handle,
+            fsid: created.attrs.fsid,
+            name: "document".into(),
+            writer: None,
+        };
+        let smb_server::CacheAdmission::Read(grant) = open.cache_admission() else {
+            return Err("expected read grant".into());
+        };
+        let breaks = Arc::new(AtomicUsize::new(0));
+        let count = breaks.clone();
+        let registration = grant.subscribe(Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        }));
+        let alias = fs.lookup(&context, &root, "alias").await?;
+        let publication = fs
+            .cache_domain()
+            .ok_or("missing cache domain")?
+            .reserve(&alias)
+            .await?;
+        assert_eq!(breaks.load(Ordering::Relaxed), 1);
+        assert!(matches!(
+            open.cache_admission(),
+            smb_server::CacheAdmission::Unavailable
+        ));
+        fs.write(
+            &context,
+            &alias,
+            0,
+            Bytes::from_static(b"new"),
+            WriteStability::FileSync,
+        )
+        .await?;
+        assert_eq!(breaks.load(Ordering::Relaxed), 1);
+        assert_eq!(open.read(0, 3).await?.as_ref(), b"new");
+        drop(publication);
+        assert!(matches!(
+            open.cache_admission(),
+            smb_server::CacheAdmission::Read(_)
+        ));
+        drop(registration);
+        Ok(())
+    }
 
     #[tokio::test]
     #[expect(

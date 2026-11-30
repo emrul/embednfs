@@ -13,6 +13,8 @@ impl HardLinks<u64> for MemFs {
         parent: &u64,
         name: &str,
     ) -> FsResult<()> {
+        let _parent_guard = self.reserve(parent).await?;
+        let _source_guard = self.reserve(source).await?;
         let mut inner = self.inner.write().await;
         let source_inode = inner.inodes.get(source).ok_or(FsError::Stale)?;
         if source_inode.attrs.object_type == ObjectType::Directory {

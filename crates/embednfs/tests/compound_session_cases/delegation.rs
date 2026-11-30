@@ -84,6 +84,16 @@ async fn write_delegreturn_call(
 }
 
 async fn reply_to_callback(stream: &mut TcpStream, record: Bytes) {
+    let _ = reply_to_referring_callback(stream, record, NfsStat4::Ok).await;
+}
+
+async fn reply_to_referring_callback(
+    stream: &mut TcpStream,
+    record: Bytes,
+    recall_status: NfsStat4,
+) -> (ReferringCall, Stateid4) {
+    let mut referring = None;
+    let mut recalled = None;
     let mut src = record;
     let call = RpcCallHeader::decode(&mut src).unwrap();
     assert_eq!(call.vers, NFS_V4);
@@ -108,11 +118,18 @@ async fn reply_to_callback(stream: &mut TcpStream, record: Bytes) {
                 let highest_slotid = u32::decode(&mut src).unwrap();
                 let _cachethis = bool::decode(&mut src).unwrap();
                 let referring_call_count = u32::decode(&mut src).unwrap();
-                assert_eq!(referring_call_count, 0);
+                assert_eq!(referring_call_count, 1);
+                let grant_session = decode_fixed_opaque(&mut src, 16).unwrap();
+                assert_eq!(u32::decode(&mut src).unwrap(), 1);
+                referring = Some(ReferringCall {
+                    sessionid: grant_session.as_ref().try_into().unwrap(),
+                    sequenceid: u32::decode(&mut src).unwrap(),
+                    slotid: u32::decode(&mut src).unwrap(),
+                });
                 sequence = Some((session, sequenceid, slotid, highest_slotid));
             }
             OP_CB_RECALL => {
-                let _stateid = Stateid4::decode(&mut src).unwrap();
+                recalled = Some(Stateid4::decode(&mut src).unwrap());
                 let _truncate = bool::decode(&mut src).unwrap();
                 let _fh = NfsFh4::decode(&mut src).unwrap();
                 saw_recall = true;
@@ -125,7 +142,7 @@ async fn reply_to_callback(stream: &mut TcpStream, record: Bytes) {
 
     let mut reply = BytesMut::new();
     encode_rpc_reply_accepted(&mut reply, call.xid);
-    NfsStat4::Ok.encode(&mut reply);
+    recall_status.encode(&mut reply);
     tag.encode(&mut reply);
     2u32.encode(&mut reply);
     OP_CB_SEQUENCE.encode(&mut reply);
@@ -136,8 +153,9 @@ async fn reply_to_callback(stream: &mut TcpStream, record: Bytes) {
     highest_slotid.encode(&mut reply);
     highest_slotid.encode(&mut reply);
     OP_CB_RECALL.encode(&mut reply);
-    NfsStat4::Ok.encode(&mut reply);
+    recall_status.encode(&mut reply);
     write_record(stream, reply.freeze()).await;
+    (referring.unwrap(), recalled.unwrap())
 }
 
 fn parse_get_dir_delegation_ok(resp: &mut bytes::Bytes) -> Stateid4 {

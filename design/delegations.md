@@ -321,7 +321,9 @@ client can learn that state was revoked.
 
 The publisher calls `NfsServerControl::reserve_directory_mutation(&parent)`
 before changing the storage namespace. Holding its guard fences grants on that
-server until the change is visible. A directory can be reserved before its
+server until the change is visible. If the filesystem exposes a shared
+`CacheDomain`, the guard also covers the other attached servers.
+Storage publishers can reserve affected handles directly on the domain. A directory can be reserved before its
 first filehandle exists. For a cross-directory rename, reserve both parents.
 Overlapping reservations keep grants fenced until the last publisher finishes.
 

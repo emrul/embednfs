@@ -326,36 +326,40 @@ separate validation in the profile spike results.
 
 ## Sharing cache invalidation across NFS and SMB
 
-A future read-lease implementation could reuse one backend operation for
-coordinating mutations. Today NFS grants read-only directory delegations.
-The SMB server can break leases for file operations it sees. Neither frontend
-can infer all changes made directly to storage or through another export.
-A read-only SMB share can still serve a tree that changes that way.
+On main after v0.6.0, a filesystem can expose one `Arc<CacheDomain<Handle>>`
+through `FileSystem::cache_domain`. Every adapter for the same live storage
+objects must share that instance and identify each object by the same stable
+handle, including through hard links. For an in-memory example, pass an
+`Arc::new(MemFs::with_cache_domain())` to both `NfsServer::builder_shared`
+and `register_filesystem_share`.
 
-Before mutating, the publisher would reserve the affected storage objects and
-directories by stable identity across all exports that serve them. A rename
-can affect both parents and the displaced object. The reservation must prevent
-new conflicting grants, including a first grant on a previously unseen object.
-It must cover the metadata version used to grant caching rights. Each frontend
-then recalls existing rights under its own protocol. NFS tracks delegation
-state IDs and callbacks. SMB tracks lease keys, caching rights and lease breaks.
-Grant records belong to their export generation so late cleanup cannot affect a
-replacement share.
+Opting in is a storage contract. Before changing bytes, metadata, or directory
+entries, each publisher reserves the affected handles. This includes writes
+from background sync and any other path that can publish to the tree. Acquire
+reservations before taking storage locks. A rename covers the source, any
+displaced object and both parents. If path resolution can race another writer,
+recheck the identities under the namespace lock and retry if they changed.
+Hold all guards until publication succeeds or definitively aborts. When a
+caller can be cancelled while the write continues, the publishing task owns
+the guards. Independent processes need coordination with the same publisher
+before they can change the storage behind a cacheable export.
 
-Keep the reservation until the new state is visible or the mutation has
-definitively aborted. If publication continues after its caller is cancelled,
-the publisher retains the reservation. Wait for clients outside any lock they
-need to return a delegation or process a lease break.
-
-The NFS server now implements per-directory reservations. TCP integration tests
-pause a namespace change after recall, cancel a caller whose publisher
-continues running, and verify that the next successful grant carries the
-published directory version. A second test pauses an NFS REMOVE in the backend
-and requests a delegation from another client. The reservation applies to one
-NFS server instance. Coordination with other servers and the SMB lease engine
-still requires a shared storage identity and admission mechanism. The first SMB extension worth testing
-would be file read caching on a workload with repeated reads. Enabling it on a
-mutable tree requires all writers to participate in the reservation.
-[RFC 8881 delegation recall](https://www.rfc-editor.org/rfc/rfc8881.html#section-10.9.2)
+The shared reservation fences new grants through publication. Each frontend
+still owns its protocol state. A signed, managed, read-only SMB share can
+grant file read caching. A conflicting reservation schedules a break to zero
+rights, which requires no client acknowledgement for a read-only lease.
+Share retirement also breaks outstanding read leases. Writable and unmanaged
+SMB shares keep caching disabled. Durable reconnects and handle or write
+caching are outside this implementation. NFS recalls directory delegations
+on affected directories across attached servers. If a recall races the grant
+reply, the NFS callback identifies the originating session, slot and sequence.
+[RFC 8881 callback ordering](https://www.rfc-editor.org/rfc/rfc8881.html#section-2.10.6.3)
 and [SMB lease breaks](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/c367fad4-c00f-4778-913d-c0560ead1360)
-describe the separate protocol obligations.
+
+On n5, Windows negotiated signed SMB 3.1.1 and read a 64 KiB file. After
+warming the handle, 32 more reads generated zero SMB READ requests with a
+read lease, versus 32 with leasing disabled. An NFSv4.1 write through a hard
+link triggered an SMB break. The same Windows handle then read the replacement
+bytes. After a fresh lease grant, retiring the share triggered another break
+and the old handle could no longer read. This measures wire requests on the
+repeated-read workload, not throughput.

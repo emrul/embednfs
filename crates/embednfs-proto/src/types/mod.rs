@@ -300,6 +300,7 @@ mod tests {
                     slotid: 0,
                     highest_slotid: 0,
                     cachethis: false,
+                    referring_call: None,
                 }),
                 NfsCbArgop4::Recall(CbRecallArgs4 {
                     stateid: Stateid4 {
@@ -325,6 +326,7 @@ mod tests {
             slotid: 0,
             highest_slotid: 0,
             cachethis: false,
+            referring_call: None,
         };
         assert_eq!(bytes.split_to(16), Bytes::from_static(&[0x11; 16]));
         assert_eq!(u32::decode(&mut bytes).unwrap(), 1);

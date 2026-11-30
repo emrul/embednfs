@@ -29,6 +29,7 @@ impl Xattrs<u64> for MemFs {
         value: Bytes,
         mode: XattrSetMode,
     ) -> FsResult<()> {
+        let _handle_guard = self.reserve(handle).await?;
         let mut inner = self.inner.write().await;
         let inode = inner.inodes.get_mut(handle).ok_or(FsError::Stale)?;
         let exists = inode.xattrs.contains_key(name);
@@ -45,6 +46,7 @@ impl Xattrs<u64> for MemFs {
     }
 
     async fn remove_xattr(&self, _ctx: &RequestContext, handle: &u64, name: &str) -> FsResult<()> {
+        let _handle_guard = self.reserve(handle).await?;
         let mut inner = self.inner.write().await;
         let inode = inner.inodes.get_mut(handle).ok_or(FsError::Stale)?;
         if inode.xattrs.remove(name).is_none() {

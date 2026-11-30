@@ -16,6 +16,7 @@ impl Symlinks<u64> for MemFs {
         attrs: &SetAttrs,
     ) -> FsResult<CreateResult<u64>> {
         let new_id = self.next_id();
+        let _parent_guard = self.reserve(parent).await?;
         let mut inner = self.inner.write().await;
 
         {

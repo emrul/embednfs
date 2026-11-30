@@ -9,6 +9,7 @@ use super::NfsServer;
 
 #[derive(Default)]
 struct CompoundExecutionState {
+    grant_call: Option<ReferringCall>,
     current_fh: Option<NfsFh4>,
     current_stateid: Option<Stateid4>,
     saved_fh: Option<NfsFh4>,
@@ -85,6 +86,14 @@ impl<F: FileSystem> NfsServer<F> {
         }
 
         let mut compound_state = CompoundExecutionState {
+            grant_call: match first_op {
+                Some(NfsArgop4::Sequence(seq)) => Some(ReferringCall {
+                    sessionid: seq.sessionid,
+                    slotid: seq.slotid,
+                    sequenceid: seq.sequenceid,
+                }),
+                _ => None,
+            },
             minorversion: args.minorversion,
             ..Default::default()
         };
@@ -128,31 +137,31 @@ impl<F: FileSystem> NfsServer<F> {
                 }
             }
 
-            let res = if idx == 0 {
-                match (&op, prepared_sequence.take()) {
-                    (NfsArgop4::Sequence(_), Some(res)) => res,
-                    _ => {
-                        self.handle_op(
-                            &op,
-                            &mut compound_state,
-                            request_ctx,
-                            connection_id,
-                            leading_sequence_clientid,
-                            leading_sequence_sessionid,
-                        )
-                        .await
+            let res = match (&op, prepared_sequence.take()) {
+                (NfsArgop4::Sequence(_), Some(res)) if idx == 0 => res,
+                _ => {
+                    let operation = self.handle_op(
+                        &op,
+                        &mut compound_state,
+                        request_ctx,
+                        connection_id,
+                        leading_sequence_clientid,
+                    );
+                    if self.cache_observer.is_some() {
+                        super::NFS_ORIGIN
+                            .scope(
+                                super::NfsMutationOrigin {
+                                    state: std::sync::Arc::downgrade(&self.state),
+                                    client: leading_sequence_clientid,
+                                    directories: Default::default(),
+                                },
+                                operation,
+                            )
+                            .await
+                    } else {
+                        operation.await
                     }
                 }
-            } else {
-                self.handle_op(
-                    &op,
-                    &mut compound_state,
-                    request_ctx,
-                    connection_id,
-                    leading_sequence_clientid,
-                    leading_sequence_sessionid,
-                )
-                .await
             };
             let status = res_status(&res);
             trace!("  result: op={}, status={:?}", resop_name(&res), status);
@@ -182,7 +191,6 @@ impl<F: FileSystem> NfsServer<F> {
         request_ctx: &RequestContext,
         connection_id: u64,
         sequence_clientid: Option<Clientid4>,
-        sequence_sessionid: Option<Sessionid4>,
     ) -> NfsResop4 {
         match op {
             NfsArgop4::Access(args) => self.op_access(request_ctx, args, &state.current_fh).await,
@@ -543,7 +551,7 @@ impl<F: FileSystem> NfsServer<F> {
                     &state.current_fh,
                     state.minorversion,
                     sequence_clientid,
-                    sequence_sessionid,
+                    state.grant_call,
                 )
                 .await
             }

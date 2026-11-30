@@ -744,6 +744,12 @@ pub trait FileSystem: Send + Sync + 'static {
     /// Returns the root handle for the exported filesystem.
     fn root(&self) -> Self::Handle;
 
+    /// Return the storage-owned cache domain if every writer reserves changed objects
+    /// and namespace parents through it. Wrappers must forward the same instance.
+    fn cache_domain(&self) -> Option<&std::sync::Arc<crate::CacheDomain<Self::Handle>>> {
+        None
+    }
+
     /// Returns static capability flags.
     fn capabilities(&self) -> FsCapabilities {
         FsCapabilities::default()

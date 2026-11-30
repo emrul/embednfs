@@ -161,6 +161,7 @@ mod tests {
                         slotid: 0,
                         highest_slotid: 0,
                         cachethis: false,
+                        referring_call: None,
                     }),
                     NfsCbArgop4::Recall(CbRecallArgs4 {
                         stateid,

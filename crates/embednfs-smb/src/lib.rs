@@ -28,7 +28,8 @@ use std::sync::Arc;
 
 /// Export one filesystem subtree to one authenticated SMB user. Each open
 /// retains a stable backend object handle. Leases and durable reconnects
-/// are disabled because external backend changes have no SMB recall hook.
+/// are disabled for this unmanaged share. Use [`register_filesystem_share`]
+/// to enable read caching on a participating read-only filesystem export.
 ///
 /// The embedder must retire the share before reassigning its backing tree or
 /// identity. Use one adapter per writable tree so writer accounting covers

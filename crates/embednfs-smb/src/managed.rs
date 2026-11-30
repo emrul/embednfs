@@ -81,9 +81,10 @@ pub async fn register_filesystem_share<F: FileSystem>(
         )
         .into());
     }
+    let read_caching = !access.allows_write() && fs.cache_domain().is_some();
     let (share, writes, writers) = build_share(name, user, access, fs, root, context).await?;
     let registration = config
-        .register_share(share)
+        .register_share(share.leases(read_caching))
         .await
         .map_err(|e| SmbError::Io(std::io::Error::other(e)))?;
     Ok(ManagedShare(Arc::new(Generation {

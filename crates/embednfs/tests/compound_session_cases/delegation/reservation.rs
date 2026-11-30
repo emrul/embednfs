@@ -149,3 +149,111 @@ async fn remove_holds_reservation_during_backend_apply() {
     .await
     .expect("remove and grant must complete");
 }
+
+/// External recall can precede the grant reply and identifies its precise forechannel request.
+/// Origin: Shared-directory grant and callback ordering across concurrent publishers.
+/// RFC: RFC 8881 §§2.10.6.3, 20.9.
+#[tokio::test]
+async fn callback_identifies_grant_before_compound_reply() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let inner = MemFs::new();
+        let root = inner.root();
+        inner
+            .create(&RequestContext::anonymous(), &root, "victim", directory())
+            .await
+            .unwrap();
+        let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release = std::sync::Arc::new(tokio::sync::Notify::new());
+        let server = NfsServer::builder(BlockingRemoveFs {
+            inner,
+            entered: entered.clone(),
+            release: release.clone(),
+        })
+        .directory_delegations(true)
+        .build();
+        let control = server.control_handle();
+        let port = start_server_instance(server).await;
+        let mut client = connect(port).await;
+        let session = setup_session_with_callback(&mut client, 0x4000_1020).await;
+        let ops = encode_compound(
+            "grant-then-block",
+            &[
+                &encode_sequence(&session, 1, 0),
+                &encode_putrootfh(),
+                &encode_get_dir_delegation(),
+                &encode_remove("victim"),
+            ],
+        );
+        let paused = entered.notified();
+        write_rpc_call(&mut client, 400, 1, &ops).await;
+        paused.await;
+        let publisher =
+            tokio::spawn(async move { control.reserve_directory_mutation(&root).await });
+        let callback = read_record(&mut client).await;
+        assert_eq!(rpc_record_type(&callback).1, MsgType::Call);
+        let delayed = reply_to_referring_callback(&mut client, callback, NfsStat4::Delay).await;
+        let retry = read_record(&mut client).await;
+        release.notify_one();
+        let reply = read_record(&mut client).await;
+        assert_eq!(rpc_record_type(&reply), (400, MsgType::Reply));
+        let (call, stateid) = reply_to_referring_callback(&mut client, retry, NfsStat4::Ok).await;
+        assert_eq!(delayed, (call, stateid));
+        assert_eq!(
+            call,
+            ReferringCall {
+                sessionid: session,
+                sequenceid: 1,
+                slotid: 0
+            }
+        );
+        write_delegreturn_call(&mut client, 401, &session, &stateid).await;
+        assert_compound_final_op_ok(&mut read_record(&mut client).await, 2, OP_DELEGRETURN);
+        drop(publisher.await.unwrap().unwrap());
+    })
+    .await
+    .unwrap();
+}
+
+/// A namespace change recalls the other NFS server's holder while preserving the origin client's grant.
+/// Origin: Multiple frontends over one storage-owned cache domain.
+/// RFC: RFC 8881 §§10.9.4, 18.39.
+#[tokio::test]
+async fn shared_storage_recalls_other_nfs_server() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let fs = std::sync::Arc::new(MemFs::with_cache_domain());
+        let first = start_server_instance(
+            NfsServer::builder_shared(fs.clone())
+                .directory_delegations(true)
+                .build(),
+        )
+        .await;
+        let other = start_server_instance(
+            NfsServer::builder_shared(fs)
+                .directory_delegations(true)
+                .build(),
+        )
+        .await;
+        let mut writer = connect(first).await;
+        let mut reader = connect(other).await;
+        let w = setup_session_with_callback(&mut writer, 0x4000_1021).await;
+        let r = setup_session_with_callback(&mut reader, 0x4000_1021).await;
+        let _own = grant_root_directory_delegation(&mut writer, &w, 1, 4, "own").await;
+        let old = grant_root_directory_delegation(&mut reader, &r, 1, 4, "other").await;
+        let ops = encode_compound(
+            "shared-create",
+            &[
+                &encode_sequence(&w, 2, 0),
+                &encode_putrootfh(),
+                &encode_create_dir("published"),
+            ],
+        );
+        write_rpc_call(&mut writer, 402, 1, &ops).await;
+        let callback = read_record(&mut reader).await;
+        reply_to_callback(&mut reader, callback).await;
+        write_delegreturn_call(&mut reader, 403, &r, &old).await;
+        assert_compound_final_op_ok(&mut read_record(&mut reader).await, 2, OP_DELEGRETURN);
+        assert_compound_final_op_ok(&mut read_record(&mut writer).await, 3, OP_CREATE);
+    })
+    .await
+    .unwrap();
+}

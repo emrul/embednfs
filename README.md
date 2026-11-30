@@ -89,8 +89,10 @@ root handle and that user’s storage request context to
 `\\localhost\home\report.docx` directly over SMB. Keep the returned
 `ManagedShare` to call `downgrade().await` or `retire().await` as access changes.
 
-Use one writable adapter per tree so it can track the last writer. The adapter
-disables SMB leases and durable reconnects. The embedding application owns
+Use one writable adapter per tree so it can track the last writer. On main after
+v0.6.0, managed read-only shares can grant SMB file read leases when every
+writer participates in the filesystem’s shared `CacheDomain`. Writable SMB
+shares continue to serve uncached I/O. The embedding application owns
 storage persistence, Windows account mapping and any registry-hive checkpoint
 or restore workflow. [Registration example and handoff contract](design/smb-filesystem-adapter.md#managed-share-handoff)
 
@@ -131,6 +133,10 @@ let reservation = control.reserve_directory_mutation(&parent).await?;
 publish_namespace_change().await?;
 drop(reservation);
 ```
+
+With a shared `CacheDomain`, the same reservation covers every NFS server
+attached to the filesystem. For SMB file read caching, also reserve affected
+file handles on every write path. See the [storage integration contract](design/smb-filesystem-adapter.md#sharing-cache-invalidation-across-nfs-and-smb).
 
 The publisher holds the guard until the change is visible or definitively
 aborted. For a cross-directory rename, reserve both parents. If a background

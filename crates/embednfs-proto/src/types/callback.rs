@@ -5,6 +5,17 @@ use crate::xdr::*;
 use super::basic::*;
 use super::constants::{OP_CB_RECALL, OP_CB_SEQUENCE};
 
+/// Forechannel request that granted the delegation being recalled (RFC 8881 §2.10.6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferringCall {
+    /// Session of the original grant.
+    pub sessionid: Sessionid4,
+    /// Forechannel slot that carried the grant.
+    pub slotid: Slotid4,
+    /// Sequence number on that slot.
+    pub sequenceid: Sequenceid4,
+}
+
 /// Arguments for `CB_SEQUENCE`.
 #[derive(Debug, Clone)]
 pub struct CbSequenceArgs4 {
@@ -13,6 +24,8 @@ pub struct CbSequenceArgs4 {
     pub slotid: Slotid4,
     pub highest_slotid: Slotid4,
     pub cachethis: bool,
+    /// Original grant for a callback that can race the forechannel reply.
+    pub referring_call: Option<ReferringCall>,
 }
 
 impl XdrEncode for CbSequenceArgs4 {
@@ -22,7 +35,13 @@ impl XdrEncode for CbSequenceArgs4 {
         self.slotid.encode(dst);
         self.highest_slotid.encode(dst);
         self.cachethis.encode(dst);
-        0u32.encode(dst);
+        u32::from(self.referring_call.is_some()).encode(dst);
+        if let Some(call) = self.referring_call {
+            dst.extend_from_slice(&call.sessionid);
+            1u32.encode(dst);
+            call.sequenceid.encode(dst);
+            call.slotid.encode(dst);
+        }
     }
 }
 

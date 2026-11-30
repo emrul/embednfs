@@ -24,7 +24,7 @@ impl<F: FileSystem> NfsServer<F> {
         current_fh: &Option<NfsFh4>,
         minorversion: u32,
         sequence_clientid: Option<Clientid4>,
-        sequence_sessionid: Option<Sessionid4>,
+        grant_call: Option<ReferringCall>,
     ) -> NfsResop4 {
         if minorversion == 0 || !self.delegation_config.directory_delegations {
             return NfsResop4::GetDirDelegation(NfsStat4::Notsupp, None);
@@ -76,7 +76,7 @@ impl<F: FileSystem> NfsServer<F> {
             .grant_directory_delegation(
                 object,
                 clientid,
-                sequence_sessionid,
+                grant_call,
                 self.delegation_config.max_delegations_per_client,
                 self.delegation_config.max_delegations_total,
             )
@@ -112,6 +112,18 @@ impl<F: FileSystem> NfsServer<F> {
         let ServerObject::Fs(id) = object else {
             return Ok(DirectoryMutation::inactive());
         };
+        if self.cache_observer.is_some() {
+            let _ = super::super::NFS_ORIGIN.try_with(|origin| {
+                if excluded_clientid.is_some() && excluded_clientid == origin.client {
+                    let mut parents = origin.directories.get();
+                    if let Some(empty) = parents.iter_mut().find(|p| p.is_none()) {
+                        *empty = Some(*id);
+                        origin.directories.set(parents);
+                    }
+                }
+            });
+            return Ok(DirectoryMutation::inactive());
+        }
         if !self.delegation_config.directory_delegations {
             return Ok(DirectoryMutation::inactive());
         }
@@ -220,6 +232,9 @@ where
     /// Keep the guard through publication. Reserve both parents before a cross-directory
     /// rename. Overlapping publishers may hold reservations on the same directory.
     pub async fn reserve_directory_mutation(&self, handle: &H) -> FsResult<DirectoryMutation<H>> {
+        if let Some(domain) = &self.cache_domain {
+            return domain.reserve(handle).await;
+        }
         if !self.delegation_config.directory_delegations {
             return Ok(DirectoryMutation::inactive());
         }
@@ -238,15 +253,47 @@ where
         let Some(object_id) = self.handle_to_object.read().await.get(handle).copied() else {
             return Ok(());
         };
+        self.recall_excluding(object_id, None).await
+    }
+
+    async fn recall_excluding(
+        &self,
+        object_id: ObjectId,
+        origin: Option<Clientid4>,
+    ) -> FsResult<()> {
         recall_directory_delegations(
             &self.state,
             &self.backchannels,
             &self.delegation_config,
             &ServerObject::Fs(object_id),
-            None,
+            origin,
         )
         .await
         .map_err(recall_status_to_fs_error)
+    }
+}
+
+#[async_trait::async_trait]
+impl<H: Clone + Eq + Hash + Send + Sync + 'static> super::super::cache_domain::DirectoryRecall<H>
+    for NfsServerControl<H>
+{
+    async fn recall(&self, handle: &H) -> FsResult<()> {
+        let Some(object_id) = self.handle_to_object.read().await.get(handle).copied() else {
+            return Ok(());
+        };
+        let origin = super::super::NFS_ORIGIN
+            .try_with(|origin| {
+                if origin.state.as_ptr() == Arc::as_ptr(&self.state)
+                    && origin.directories.get().contains(&Some(object_id))
+                {
+                    origin.client
+                } else {
+                    None
+                }
+            })
+            .ok()
+            .flatten();
+        self.recall_excluding(object_id, origin).await
     }
 }
 
@@ -343,45 +390,65 @@ async fn send_directory_recall(
     recall: &DirectoryDelegationRecall,
     fh: &NfsFh4,
 ) -> Result<(), NfsStat4> {
-    let target = next_callback_target(state, backchannels, recall.clientid)
+    let mut target = next_callback_target(state, backchannels, recall.clientid)
         .await
         .ok_or(NfsStat4::CbPathDown)?;
-    info!(
-        "metric=cb_recall_sent clientid={} connection_id={}",
-        recall.clientid, target.connection_id
-    );
-    let response = backchannels
-        .send_callback(CallbackRequest {
-            connection_id: target.connection_id,
-            cb_program: target.cb_program,
-            auth: target.auth,
-            timeout: delegation_config.recall_timeout,
-            args: CbCompound4Args {
-                tag: "recall".into(),
-                minorversion: 1,
-                callback_ident: 0,
-                argarray: vec![
-                    NfsCbArgop4::Sequence(CbSequenceArgs4 {
-                        sessionid: target.sessionid,
-                        sequenceid: target.sequenceid,
-                        slotid: 0,
-                        highest_slotid: target.highest_slotid,
-                        cachethis: false,
-                    }),
-                    NfsCbArgop4::Recall(CbRecallArgs4 {
-                        stateid: recall.stateid,
-                        truncate: false,
-                        fh: fh.clone(),
-                    }),
-                ],
-            },
-        })
-        .await
-        .map_err(callback_error_status)?;
+    let started = Instant::now();
+    loop {
+        let remaining = delegation_config
+            .recall_timeout
+            .saturating_sub(started.elapsed());
+        info!(
+            "metric=cb_recall_sent clientid={} connection_id={}",
+            recall.clientid, target.connection_id
+        );
+        let response = backchannels
+            .send_callback(CallbackRequest {
+                connection_id: target.connection_id,
+                cb_program: target.cb_program,
+                auth: target.auth.clone(),
+                timeout: remaining,
+                args: CbCompound4Args {
+                    tag: "recall".into(),
+                    minorversion: 1,
+                    callback_ident: 0,
+                    argarray: vec![
+                        NfsCbArgop4::Sequence(CbSequenceArgs4 {
+                            sessionid: target.sessionid,
+                            sequenceid: target.sequenceid,
+                            slotid: 0,
+                            highest_slotid: target.highest_slotid,
+                            cachethis: false,
+                            referring_call: recall.grant_call,
+                        }),
+                        NfsCbArgop4::Recall(CbRecallArgs4 {
+                            stateid: recall.stateid,
+                            truncate: false,
+                            fh: fh.clone(),
+                        }),
+                    ],
+                },
+            })
+            .await
+            .map_err(callback_error_status)?;
 
-    validate_recall_response(&response)?;
-    info!("metric=cb_recall_ok clientid={}", recall.clientid);
-    Ok(())
+        let result = validate_recall_response(&response);
+        if result == Err(NfsStat4::Delay) && started.elapsed() < delegation_config.recall_timeout {
+            sleep(Duration::from_millis(10).min(remaining)).await;
+            if matches!(
+                response.resarray.first(),
+                Some(NfsCbResop4::Sequence(NfsStat4::Ok, _))
+            ) {
+                target = next_callback_target(state, backchannels, recall.clientid)
+                    .await
+                    .ok_or(NfsStat4::CbPathDown)?;
+            }
+            continue;
+        }
+        result?;
+        info!("metric=cb_recall_ok clientid={}", recall.clientid);
+        return Ok(());
+    }
 }
 
 async fn wait_for_recalled_delegations(

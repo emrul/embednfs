@@ -61,6 +61,7 @@ impl StateManager {
         let _ = inner.delegations.insert(
             other,
             DelegationState {
+                grant_call: None,
                 object: object.clone(),
                 clientid,
                 sessionid,
@@ -100,7 +101,7 @@ impl StateManager {
         &self,
         object: ServerObject,
         clientid: Clientid4,
-        sessionid: Option<Sessionid4>,
+        grant_call: Option<embednfs_proto::ReferringCall>,
         max_per_client: usize,
         max_total: usize,
     ) -> Result<DirectoryDelegationGrant, NfsStat4> {
@@ -159,7 +160,8 @@ impl StateManager {
             DelegationState {
                 object: object.clone(),
                 clientid,
-                sessionid,
+                sessionid: grant_call.map(|call| call.sessionid),
+                grant_call,
                 stateid_seq: 1,
                 kind: DelegationKind::DirectoryRead,
                 status: DelegationStatus::Granted,
@@ -275,6 +277,7 @@ impl StateManager {
                 DelegationStatus::Returned | DelegationStatus::Revoked => continue,
             };
             recalls.push(DirectoryDelegationRecall {
+                grant_call: state.grant_call,
                 stateid: Stateid4 {
                     seqid: state.stateid_seq,
                     other,

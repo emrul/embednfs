@@ -28,15 +28,26 @@ const CONN_BUF_SIZE: usize = 65_536;
 type NfsResult<T> = FsResult<T>;
 
 mod backchannel;
+mod cache_domain;
 mod compound;
-mod directory_reservation;
 mod file_attrs;
 mod objects;
 mod ops;
-pub use directory_reservation::DirectoryMutation;
-use directory_reservation::DirectoryReservations;
+use cache_domain::ObjectReservations;
+pub use cache_domain::{CacheDomain, CacheMutation, DirectoryMutation, ReadCacheGrant};
 mod retirement;
 mod transport;
+
+// One NFS operation can exempt its caller on the affected directory, or both
+// parents of a rename. Other objects touched by storage get a full recall.
+struct NfsMutationOrigin {
+    state: std::sync::Weak<StateManager>,
+    client: Option<Clientid4>,
+    directories: std::cell::Cell<[Option<ObjectId>; 2]>,
+}
+tokio::task_local! {
+    static NFS_ORIGIN: NfsMutationOrigin;
+}
 
 /// Maps numeric ids to NFS owner/group strings.
 pub trait IdMapper: Send + Sync + 'static {
@@ -118,7 +129,7 @@ impl Default for AuthPolicy {
 
 /// Builder for [`NfsServer`].
 pub struct NfsServerBuilder<F: FileSystem> {
-    fs: F,
+    fs: Arc<F>,
     id_mapper: Arc<dyn IdMapper>,
     delegation_config: DelegationConfig,
     server_identity: NfsServerIdentity,
@@ -181,19 +192,30 @@ impl<F: FileSystem> NfsServerBuilder<F> {
 
     /// Builds the server instance.
     pub fn build(self) -> NfsServer<F> {
-        NfsServer {
-            fs: Arc::new(self.fs),
+        let mut server = NfsServer {
+            fs: self.fs,
             state: Arc::new(StateManager::with_server_identity(self.server_identity)),
             handle_to_object: Arc::new(RwLock::new(HashMap::new())),
             object_to_handle: Arc::new(RwLock::new(HashMap::new())),
-            reservations: Arc::new(DirectoryReservations::new()),
+            reservations: Arc::new(ObjectReservations::new()),
+            cache_observer: None,
             next_object_id: AtomicU64::new(1),
             retired: Arc::new(RwLock::new(retirement::RetirementFences::new())),
             id_mapper: self.id_mapper,
             delegation_config: self.delegation_config,
             auth_policy: self.auth_policy,
             backchannels: Arc::new(backchannel::BackchannelManager::default()),
+        };
+        if let Some(domain) = server.fs.cache_domain() {
+            server.reservations = domain.table.clone();
+            if server.delegation_config.directory_delegations {
+                let observer: Arc<dyn cache_domain::DirectoryRecall<F::Handle>> =
+                    Arc::new(server.control_handle());
+                domain.observe(Arc::downgrade(&observer));
+                server.cache_observer = Some(observer);
+            }
         }
+        server
     }
 }
 
@@ -227,7 +249,8 @@ pub struct NfsServer<F: FileSystem> {
     state: Arc<StateManager>,
     handle_to_object: Arc<RwLock<HashMap<F::Handle, ObjectId>>>,
     object_to_handle: Arc<RwLock<HashMap<ObjectId, F::Handle>>>,
-    reservations: Arc<DirectoryReservations<F::Handle>>,
+    reservations: Arc<ObjectReservations<F::Handle>>,
+    cache_observer: Option<Arc<dyn cache_domain::DirectoryRecall<F::Handle>>>,
     next_object_id: AtomicU64,
     /// Retirements in force. Consulted on every registration, so a withdrawn
     /// handle cannot be re-registered after the fact.
@@ -251,7 +274,8 @@ where
     state: Arc<StateManager>,
     handle_to_object: Arc<RwLock<HashMap<H, ObjectId>>>,
     object_to_handle: Arc<RwLock<HashMap<ObjectId, H>>>,
-    reservations: Arc<DirectoryReservations<H>>,
+    reservations: Arc<ObjectReservations<H>>,
+    cache_domain: Option<Arc<CacheDomain<H>>>,
     retired: Arc<RwLock<retirement::RetirementFences<H>>>,
     delegation_config: DelegationConfig,
     backchannels: Arc<backchannel::BackchannelManager>,
@@ -267,6 +291,7 @@ where
             handle_to_object: self.handle_to_object.clone(),
             object_to_handle: self.object_to_handle.clone(),
             reservations: self.reservations.clone(),
+            cache_domain: self.cache_domain.clone(),
             retired: self.retired.clone(),
             delegation_config: self.delegation_config.clone(),
             backchannels: self.backchannels.clone(),
@@ -277,6 +302,11 @@ where
 impl<F: FileSystem> NfsServer<F> {
     /// Creates a builder for a new server.
     pub fn builder(fs: F) -> NfsServerBuilder<F> {
+        Self::builder_shared(Arc::new(fs))
+    }
+
+    /// Build an NFS frontend over the same filesystem instance as another frontend.
+    pub fn builder_shared(fs: Arc<F>) -> NfsServerBuilder<F> {
         NfsServerBuilder {
             fs,
             id_mapper: Arc::new(NumericIdMapper),
@@ -298,6 +328,7 @@ impl<F: FileSystem> NfsServer<F> {
             handle_to_object: self.handle_to_object.clone(),
             object_to_handle: self.object_to_handle.clone(),
             reservations: self.reservations.clone(),
+            cache_domain: self.fs.cache_domain().cloned(),
             retired: self.retired.clone(),
             delegation_config: self.delegation_config.clone(),
             backchannels: self.backchannels.clone(),

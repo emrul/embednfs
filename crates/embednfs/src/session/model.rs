@@ -82,6 +82,7 @@ pub(crate) enum ResolvedStateid {
 )]
 #[derive(Debug)]
 pub(super) struct DelegationState {
+    pub grant_call: Option<embednfs_proto::ReferringCall>,
     pub object: ServerObject,
     pub clientid: Clientid4,
     pub sessionid: Option<Sessionid4>,
@@ -193,6 +194,7 @@ pub(crate) enum DirectoryDelegationGrant {
 
 #[derive(Debug, Clone)]
 pub(crate) struct DirectoryDelegationRecall {
+    pub grant_call: Option<embednfs_proto::ReferringCall>,
     pub stateid: Stateid4,
     pub clientid: Clientid4,
     pub send_callback: bool,
