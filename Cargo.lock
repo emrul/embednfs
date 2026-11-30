@@ -1464,7 +1464,7 @@ checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
 [[package]]
 name = "smb-server"
 version = "0.8.0"
-source = "git+https://github.com/emrul/rust-smb-server?rev=288a656eb091383db1ee84e135effaebcfbdab6a#288a656eb091383db1ee84e135effaebcfbdab6a"
+source = "git+https://github.com/emrul/rust-smb-server?rev=3966b370e58b7c7b92e2b1aeb3aa6c2a7f00f01b#3966b370e58b7c7b92e2b1aeb3aa6c2a7f00f01b"
 dependencies = [
  "aes",
  "aes-gcm",
