@@ -161,6 +161,52 @@ Portal publication as the next place to profile for editor latency. The
 workstation was shared, and the single-client run leaves concurrent capacity,
 large-directory memory and first-page latency unmeasured.
 
+## Signed reads with the Windows SMB client
+
+The transport benchmark compares the native filesystem example on Windows with
+the same server after streamlining READ responses. For a standalone READ, the
+server now copies the backend buffer directly into the SMB response and signs
+the assembled message once. TCP framing still copies the response. Compound
+responses include padding in each command's signature.
+
+Run the [DiskSpd harness](../scripts/bench-smb-reads.ps1) in a dedicated
+directory on a Windows machine with alternate SMB port support. Build
+`minimal-smb-example` in release mode from each server revision with the same
+compiler and Cargo.lock. Place the binaries in that directory as `baseline.exe`
+and `candidate.exe`, and extract Microsoft DiskSpd so its executable is at
+`DiskSpd/amd64/diskspd.exe`. Run `pwsh -File <path-to-bench-smb-reads.ps1>`
+from that directory. The harness starts one loopback server at a time, requires
+integrity on the client mapping, and records throughput and server process CPU
+time for each sample. Each server and its mapping stop after its run.
+[Microsoft DiskSpd releases](https://github.com/microsoft/diskspd/releases)
+
+On 30 November 2026, n5 ran Windows 11 Pro for Workstations build 26300 on a
+six-core Xeon W-1250P. Both binaries used Rust 1.96.0 MSVC and the same
+dependency lockfile. We compared [the v0.6.0 server revision](https://github.com/emrul/rust-smb-server/commit/316be42)
+with [the optimized revision](https://github.com/emrul/rust-smb-server/commit/3966b37).
+Windows negotiated signed, unencrypted SMB 3.1.1 over loopback for all six
+server starts. DiskSpd 2.3 used one worker, sequential reads and unbuffered
+client I/O on a 256 MiB file. Each build ran each cell for six seconds in
+three pairs, alternating build order between pairs. The table reports medians.
+CPU seconds per GiB measures the SMB server process over the sample divided
+by the bytes the client read.
+
+| Read size | Outstanding reads requested | Baseline MiB/s | New MiB/s | Baseline CPU s/GiB | New CPU s/GiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 64 KiB | 1 | 128.2 | 159.4 | 7.84 | 6.30 |
+| 64 KiB | 4 | 225.3 | 231.2 | 7.08 | 5.53 |
+| 64 KiB | 16 | 224.2 | 230.1 | 7.03 | 5.67 |
+| 1 MiB | 1 | 53.1 | 60.7 | 6.43 | 3.83 |
+| 1 MiB | 4 | 192.2 | 250.8 | 5.47 | 3.09 |
+| 1 MiB | 16 | 232.3 | 308.7 | 5.16 | 2.41 |
+
+At 1 MiB and depth 4, throughput improved by 30.5% and server CPU per GiB
+fell by 43.5%. At 64 KiB and depths 4 and 16, the roughly 3% throughput
+differences are small for three runs, though server CPU per GiB fell at both
+depths. These figures cover the native filesystem backend and the shared SMB
+response path. Portal publication and Windows application save times were
+outside the measurement.
+
 ## Paged directory enumeration
 
 The SMB adapter asks the filesystem for at most 128 entries per page, including
