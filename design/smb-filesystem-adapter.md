@@ -274,3 +274,36 @@ The handoff uses a standalone Portal tree. The managed coordinator must
 sequence these calls with its own admission, publication, and storage-lease
 transitions. Windows desktop checkpoint timing and profile restoration have
 separate validation in the profile spike results.
+
+## Sharing cache invalidation across NFS and SMB
+
+A future read-lease implementation could reuse one backend operation for
+coordinating mutations. Today NFS grants read-only directory delegations.
+The SMB server can break leases for file operations it sees. Neither frontend
+can infer all changes made directly to storage or through another export.
+A read-only SMB share can still serve a tree that changes that way.
+
+Before mutating, the publisher would reserve the affected storage objects and
+directories by stable identity across all exports that serve them. A rename
+can affect both parents and the displaced object. The reservation must prevent
+new conflicting grants, including a first grant on a previously unseen object.
+It must cover the metadata version used to grant caching rights. Each frontend
+then recalls existing rights under its own protocol. NFS tracks delegation
+state IDs and callbacks. SMB tracks lease keys, caching rights and lease breaks.
+Grant records belong to their export generation so late cleanup cannot affect a
+replacement share.
+
+Keep the reservation until the new state is visible or the mutation has
+definitively aborted. If publication continues after its caller is cancelled,
+the publisher retains the reservation. Wait for clients outside any lock they
+need to return a delegation or process a lease break.
+
+To test the design, pause an NFS namespace change between recall and
+publication. Try to obtain a fresh directory delegation during the pause and
+repeat with the caller cancelled. Both must defer grants until the new version
+is visible or publication has aborted. The first SMB extension worth testing
+would be file read caching on a workload with repeated reads. Enabling it on a
+mutable tree requires all writers to participate in the reservation.
+[RFC 8881 delegation recall](https://www.rfc-editor.org/rfc/rfc8881.html#section-10.9.2)
+and [SMB lease breaks](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/c367fad4-c00f-4778-913d-c0560ead1360)
+describe the separate protocol obligations.
