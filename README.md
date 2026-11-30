@@ -81,7 +81,9 @@ mount -t nfs4 -o vers=4.2,proto=tcp,port=2049 127.0.0.1:/ /mnt/embednfs
 
 ## Serve a Windows share
 
-Start the SMB server on loopback and provision its SMB user. Pass the subtree’s
+On the development branch, managed registration requires server-side signing.
+Start the SMB server on loopback with `SmbServer::builder().require_signing(true)`
+and provision its SMB user. Set the same option explicitly when using v0.6.0. Pass the subtree’s
 root handle and that user’s storage request context to
 `register_filesystem_share`. Windows applications can then open a path such as
 `\\localhost\home\report.docx` directly over SMB. Keep the returned

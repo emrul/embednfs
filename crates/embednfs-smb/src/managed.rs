@@ -62,7 +62,9 @@ impl<F: FileSystem> Generation<F> {
 pub struct ManagedShare<F: FileSystem>(Arc<Generation<F>>);
 
 /// Expose an admitted filesystem tree on a running SMB server. The caller
-/// provisions the SMB user and retains the filesystem grant through retirement.
+/// provisions the SMB user, sets `SmbServer::builder().require_signing(true)`,
+/// and retains the filesystem grant through retirement. Registration fails before
+/// accessing the tree if the server allows optional signing.
 pub async fn register_filesystem_share<F: FileSystem>(
     config: &ConfigHandle,
     name: &str,
@@ -72,6 +74,13 @@ pub async fn register_filesystem_share<F: FileSystem>(
     root: F::Handle,
     context: RequestContext,
 ) -> SmbResult<ManagedShare<F>> {
+    if !config.requires_signing() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "managed SMB shares require SmbServer::builder().require_signing(true)",
+        )
+        .into());
+    }
     let (share, writes, writers) = build_share(name, user, access, fs, root, context).await?;
     let registration = config
         .register_share(share)
@@ -128,6 +137,7 @@ mod tests {
     async fn cancelled_downgrade_waits_for_admitted_work_and_keeps_writes_fenced()
     -> Result<(), Box<dyn std::error::Error>> {
         let server = crate::SmbServer::builder()
+            .require_signing(true)
             .listen(([127, 0, 0, 1], 0).into())
             .user("editor", "fixture")
             .build()?;

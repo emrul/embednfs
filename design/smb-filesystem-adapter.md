@@ -193,7 +193,10 @@ storage costs.
 ## Managed share handoff
 
 Portal owns the grant, the Windows account mapping, the share name and the
-storage principal. Start the SMB server on loopback and provision the SMB user.
+storage principal. Start the SMB server on loopback with
+`SmbServer::builder().require_signing(true)` and provision the SMB user.
+Managed registration checks this setting before looking up the root. The
+setting applies to every authenticated session on that server.
 When the coordinator admits a tree, resolve its root handle under that user's
 request context and register it. Keep the returned controller in the same
 generation record as the tree. Exactly one writable adapter may own a given
