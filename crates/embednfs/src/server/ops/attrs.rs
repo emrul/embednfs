@@ -197,23 +197,25 @@ impl<F: FileSystem> NfsServer<F> {
         } else {
             None
         };
-        if let Some(attr) = &current_attr
-            && matches!(
+        let _reservation = if current_attr.as_ref().is_some_and(|attr| {
+            matches!(
                 attr.file_type,
                 ServerFileType::Directory | ServerFileType::NamedAttrDir
             )
-        {
+        }) {
             if set_attrs.size.is_some() {
                 return NfsResop4::Setattr(NfsStat4::Isdir, Bitmap4::new());
             }
-            if !set_attrs.is_empty()
-                && let Err(status) = self
-                    .recall_directory_delegations_excluding(&object, sequence_clientid)
-                    .await
+            match self
+                .reserve_directory_excluding(&object, sequence_clientid)
+                .await
             {
-                return NfsResop4::Setattr(status, Bitmap4::new());
+                Ok(guard) => Some(guard),
+                Err(status) => return NfsResop4::Setattr(status, Bitmap4::new()),
             }
-        }
+        } else {
+            None
+        };
 
         if let Some(new_size) = set_attrs.size {
             let current_attr = match &current_attr {

@@ -124,8 +124,19 @@ cargo run -p embednfsd --release
 
 Directory delegations are disabled by default. Embedders that mutate the backing
 namespace outside the NFS request path should keep an `NfsServerControl` handle
-and call `recall_directory(...)` before applying the external create, unlink, or
-rename. The Linux product gate measures visibility after a parent-directory
+and, on main after v0.6.0, reserve each affected parent before applying a change.
+
+```rust
+let reservation = control.reserve_directory_mutation(&parent).await?;
+publish_namespace_change().await?;
+drop(reservation);
+```
+
+The publisher holds the guard until the change is visible or definitively
+aborted. For a cross-directory rename, reserve both parents. If a background
+task can continue after its caller is cancelled, that task owns the guard.
+
+The Linux product gate measures visibility after a parent-directory
 namespace refresh; path-only `test -e` loops can still observe Linux dentry-cache
 state after external unlink or rename. See
 [`docs/linux-client-compatibility.md`](docs/linux-client-compatibility.md) for
@@ -151,8 +162,9 @@ for runtime lifecycle operations on a running server:
   over live delegation state, not an assumption about server policy: `Ok(0)`
   means no scoped client holds write authority, verified. Deadlines belong to
   the caller. Use it before narrowing an export from writable to read-only.
-- **`recall_directory(handle)`** recalls directory delegations before an
-  external namespace mutation (see the directory-delegations section above).
+- **`reserve_directory_mutation(handle)`** recalls directory delegations and
+  prevents new grants through publication. **`recall_directory(handle)`**
+  remains available for a one-time recall of current holders.
 
 Filehandles are boot-scoped by default: each server start mints a random boot
 nonce that prefixes every filehandle, so a handle from a previous boot is

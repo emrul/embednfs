@@ -7,15 +7,15 @@ use embednfs_proto::*;
 use tokio::time::sleep;
 use tracing::{debug, info};
 
-use crate::fs::{FileSystem, FsError, FsResult, RequestContext};
-use crate::internal::{ObjectId, ServerFileType, ServerObject};
+use crate::fs::{FileSystem, FsError, FsResult, ObjectType, RequestContext};
+use crate::internal::{ObjectId, ServerObject};
 use crate::session::{
     CallbackTarget, DirectoryDelegationGrant, DirectoryDelegationRecall, InvalidationCounts,
     StateManager,
 };
 
 use super::super::backchannel::{BackchannelManager, CallbackError, CallbackRequest};
-use super::super::{DelegationConfig, NfsServer, NfsServerControl};
+use super::super::{DelegationConfig, DirectoryMutation, NfsServer, NfsServerControl};
 
 impl<F: FileSystem> NfsServer<F> {
     pub(crate) async fn op_get_dir_delegation(
@@ -38,23 +38,32 @@ impl<F: FileSystem> NfsServer<F> {
             Ok(resolved) => resolved,
             Err(status) => return NfsResop4::GetDirDelegation(status, None),
         };
-        match &object {
-            ServerObject::Fs(_) => {}
+        let handle = match &object {
+            ServerObject::Fs(id) => match self.resolve_backend_handle(*id).await {
+                Ok(handle) => handle,
+                Err(e) => return NfsResop4::GetDirDelegation(e.to_nfsstat4(), None),
+            },
             ServerObject::NamedAttrDir(_) => {
                 return NfsResop4::GetDirDelegation(NfsStat4::Notsupp, None);
             }
             ServerObject::NamedAttrFile { .. } => {
                 return NfsResop4::GetDirDelegation(NfsStat4::Notdir, None);
             }
-        }
-        let attr = match self.build_attr(request_ctx, &object).await {
+        };
+        let Some(_admission) = self.reservations.try_grant(handle.clone()) else {
+            // The publisher may hold the backend namespace lock. Refuse without
+            // reading metadata; the duplicate-holder reply is required even during recall.
+            return unavailable_grant(
+                self.state
+                    .holds_directory_delegation(&object, clientid)
+                    .await,
+            );
+        };
+        let attr = match self.fs.getattr(request_ctx, &handle).await {
             Ok(attr) => attr,
             Err(e) => return NfsResop4::GetDirDelegation(e.to_nfsstat4(), None),
         };
-        if !matches!(
-            attr.file_type,
-            ServerFileType::Directory | ServerFileType::NamedAttrDir
-        ) {
+        if attr.object_type != ObjectType::Directory {
             return NfsResop4::GetDirDelegation(NfsStat4::Notdir, None);
         }
 
@@ -81,7 +90,7 @@ impl<F: FileSystem> NfsServer<F> {
                 NfsResop4::GetDirDelegation(
                     NfsStat4::Ok,
                     Some(GetDirDelegationRes4::Ok(GetDirDelegationResOk4 {
-                        cookieverf: attr.change_id.to_be_bytes(),
+                        cookieverf: attr.change.to_be_bytes(),
                         stateid,
                         notification: Bitmap4::new(),
                         child_attributes: Bitmap4::new(),
@@ -89,24 +98,28 @@ impl<F: FileSystem> NfsServer<F> {
                     })),
                 )
             }
-            Ok(DirectoryDelegationGrant::AlreadyHeld) => NfsResop4::GetDirDelegation(
-                NfsStat4::Ok,
-                Some(GetDirDelegationRes4::Unavail {
-                    will_signal_deleg_avail: false,
-                }),
-            ),
-            Ok(DirectoryDelegationGrant::Unavailable) => {
-                NfsResop4::GetDirDelegation(NfsStat4::DirDelegUnavail, None)
-            }
+            Ok(DirectoryDelegationGrant::AlreadyHeld) => unavailable_grant(true),
+            Ok(DirectoryDelegationGrant::Unavailable) => unavailable_grant(false),
             Err(status) => NfsResop4::GetDirDelegation(status, None),
         }
     }
 
-    pub(crate) async fn recall_directory_delegations_excluding(
+    pub(crate) async fn reserve_directory_excluding(
         &self,
         object: &ServerObject,
         excluded_clientid: Option<Clientid4>,
-    ) -> Result<(), NfsStat4> {
+    ) -> Result<DirectoryMutation<F::Handle>, NfsStat4> {
+        let ServerObject::Fs(id) = object else {
+            return Ok(DirectoryMutation::inactive());
+        };
+        if !self.delegation_config.directory_delegations {
+            return Ok(DirectoryMutation::inactive());
+        }
+        let handle = self
+            .resolve_backend_handle(*id)
+            .await
+            .map_err(|e| e.to_nfsstat4())?;
+        let reservation = self.reservations.reserve(handle).await;
         recall_directory_delegations(
             &self.state,
             &self.backchannels,
@@ -114,11 +127,14 @@ impl<F: FileSystem> NfsServer<F> {
             object,
             excluded_clientid,
         )
-        .await
+        .await?;
+        Ok(reservation)
     }
 
     /// Recall directory delegations for an exported backend directory handle.
     ///
+    /// For a namespace change, use [`NfsServerControl::reserve_directory_mutation`]
+    /// to keep grants fenced through publication.
     /// Unknown handles are treated as a no-op because no NFS client can hold
     /// a delegation for an object that has not been exposed by this server.
     pub async fn recall_directory(&self, handle: &F::Handle) -> FsResult<()> {
@@ -198,8 +214,24 @@ where
         Err(FsError::Unsupported)
     }
 
+    /// Reserve a backend directory for a namespace change and recall its delegations.
+    /// New grants are refused even if this server has never exposed the directory.
+    /// Reserve before taking storage locks needed by a grant or a client callback.
+    /// Keep the guard through publication. Reserve both parents before a cross-directory
+    /// rename. Overlapping publishers may hold reservations on the same directory.
+    pub async fn reserve_directory_mutation(&self, handle: &H) -> FsResult<DirectoryMutation<H>> {
+        if !self.delegation_config.directory_delegations {
+            return Ok(DirectoryMutation::inactive());
+        }
+        let reservation = self.reservations.reserve(handle.clone()).await;
+        self.recall_directory(handle).await?;
+        Ok(reservation)
+    }
+
     /// Recalls directory delegations for an exported backend directory handle.
     ///
+    /// For a namespace change, use [`NfsServerControl::reserve_directory_mutation`]
+    /// to keep grants fenced through publication.
     /// Unknown handles are treated as a no-op because no NFS client can hold
     /// a delegation for an object that has not been exposed by this server.
     pub async fn recall_directory(&self, handle: &H) -> FsResult<()> {
@@ -215,6 +247,19 @@ where
         )
         .await
         .map_err(recall_status_to_fs_error)
+    }
+}
+
+fn unavailable_grant(already_held: bool) -> NfsResop4 {
+    if already_held {
+        NfsResop4::GetDirDelegation(
+            NfsStat4::Ok,
+            Some(GetDirDelegationRes4::Unavail {
+                will_signal_deleg_avail: false,
+            }),
+        )
+    } else {
+        NfsResop4::GetDirDelegation(NfsStat4::DirDelegUnavail, None)
     }
 }
 

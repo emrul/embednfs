@@ -45,12 +45,13 @@ impl<F: FileSystem> NfsServer<F> {
         if let Err(status) = self.validate_component_name(&args.objname) {
             return NfsResop4::Create(status, None, Bitmap4::new());
         }
-        if let Err(status) = self
-            .recall_directory_delegations_excluding(&dir_object, origin_clientid)
+        let _reservation = match self
+            .reserve_directory_excluding(&dir_object, origin_clientid)
             .await
         {
-            return NfsResop4::Create(status, None, Bitmap4::new());
-        }
+            Ok(guard) => guard,
+            Err(status) => return NfsResop4::Create(status, None, Bitmap4::new()),
+        };
 
         let (new_object, _new_type) = match &args.objtype {
             Createtype4::Reg => {
@@ -142,12 +143,13 @@ impl<F: FileSystem> NfsServer<F> {
         if let Err(status) = self.validate_component_name(&args.newname) {
             return NfsResop4::Link(status, None);
         }
-        if let Err(status) = self
-            .recall_directory_delegations_excluding(&target_dir, origin_clientid)
+        let _reservation = match self
+            .reserve_directory_excluding(&target_dir, origin_clientid)
             .await
         {
-            return NfsResop4::Link(status, None);
-        }
+            Ok(guard) => guard,
+            Err(status) => return NfsResop4::Link(status, None),
+        };
 
         let links = match self.hard_links() {
             Some(links) => links,
@@ -566,15 +568,17 @@ impl<F: FileSystem> NfsServer<F> {
         if let Err(status) = self.validate_component_name(&args.target) {
             return NfsResop4::Remove(status, None);
         }
-        if matches!(
-            dir_attr_before.file_type,
-            ServerFileType::Directory | ServerFileType::NamedAttrDir
-        ) && let Err(status) = self
-            .recall_directory_delegations_excluding(&dir_object, origin_clientid)
-            .await
-        {
-            return NfsResop4::Remove(status, None);
-        }
+        let _reservation = if dir_attr_before.file_type == ServerFileType::Directory {
+            match self
+                .reserve_directory_excluding(&dir_object, origin_clientid)
+                .await
+            {
+                Ok(guard) => Some(guard),
+                Err(status) => return NfsResop4::Remove(status, None),
+            }
+        } else {
+            None
+        };
 
         let status = match dir_object.clone() {
             ServerObject::Fs(dir_id) => {
@@ -656,19 +660,24 @@ impl<F: FileSystem> NfsServer<F> {
             Ok(attr) => attr,
             Err(e) => return NfsResop4::Rename(e.to_nfsstat4(), None, None),
         };
-        if let Err(status) = self
-            .recall_directory_delegations_excluding(&src_object, origin_clientid)
+        let _reservation = match self
+            .reserve_directory_excluding(&src_object, origin_clientid)
             .await
         {
-            return NfsResop4::Rename(status, None, None);
-        }
-        if src_object != tgt_object
-            && let Err(status) = self
-                .recall_directory_delegations_excluding(&tgt_object, origin_clientid)
+            Ok(guard) => guard,
+            Err(status) => return NfsResop4::Rename(status, None, None),
+        };
+        let _target_reservation = if src_object != tgt_object {
+            match self
+                .reserve_directory_excluding(&tgt_object, origin_clientid)
                 .await
-        {
-            return NfsResop4::Rename(status, None, None);
-        }
+            {
+                Ok(guard) => Some(guard),
+                Err(status) => return NfsResop4::Rename(status, None, None),
+            }
+        } else {
+            None
+        };
 
         match self
             .rename(

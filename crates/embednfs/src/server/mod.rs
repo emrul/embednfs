@@ -29,9 +29,12 @@ type NfsResult<T> = FsResult<T>;
 
 mod backchannel;
 mod compound;
+mod directory_reservation;
 mod file_attrs;
 mod objects;
 mod ops;
+pub use directory_reservation::DirectoryMutation;
+use directory_reservation::DirectoryReservations;
 mod retirement;
 mod transport;
 
@@ -183,6 +186,7 @@ impl<F: FileSystem> NfsServerBuilder<F> {
             state: Arc::new(StateManager::with_server_identity(self.server_identity)),
             handle_to_object: Arc::new(RwLock::new(HashMap::new())),
             object_to_handle: Arc::new(RwLock::new(HashMap::new())),
+            reservations: Arc::new(DirectoryReservations::new()),
             next_object_id: AtomicU64::new(1),
             retired: Arc::new(RwLock::new(retirement::RetirementFences::new())),
             id_mapper: self.id_mapper,
@@ -223,6 +227,7 @@ pub struct NfsServer<F: FileSystem> {
     state: Arc<StateManager>,
     handle_to_object: Arc<RwLock<HashMap<F::Handle, ObjectId>>>,
     object_to_handle: Arc<RwLock<HashMap<ObjectId, F::Handle>>>,
+    reservations: Arc<DirectoryReservations<F::Handle>>,
     next_object_id: AtomicU64,
     /// Retirements in force. Consulted on every registration, so a withdrawn
     /// handle cannot be re-registered after the fact.
@@ -246,6 +251,7 @@ where
     state: Arc<StateManager>,
     handle_to_object: Arc<RwLock<HashMap<H, ObjectId>>>,
     object_to_handle: Arc<RwLock<HashMap<ObjectId, H>>>,
+    reservations: Arc<DirectoryReservations<H>>,
     retired: Arc<RwLock<retirement::RetirementFences<H>>>,
     delegation_config: DelegationConfig,
     backchannels: Arc<backchannel::BackchannelManager>,
@@ -260,6 +266,7 @@ where
             state: self.state.clone(),
             handle_to_object: self.handle_to_object.clone(),
             object_to_handle: self.object_to_handle.clone(),
+            reservations: self.reservations.clone(),
             retired: self.retired.clone(),
             delegation_config: self.delegation_config.clone(),
             backchannels: self.backchannels.clone(),
@@ -290,6 +297,7 @@ impl<F: FileSystem> NfsServer<F> {
             state: self.state.clone(),
             handle_to_object: self.handle_to_object.clone(),
             object_to_handle: self.object_to_handle.clone(),
+            reservations: self.reservations.clone(),
             retired: self.retired.clone(),
             delegation_config: self.delegation_config.clone(),
             backchannels: self.backchannels.clone(),

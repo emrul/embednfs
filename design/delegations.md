@@ -319,33 +319,21 @@ client can learn that state was revoked.
 
 ## External Namespace Changes
 
-embednfs also needs a path for embedders whose namespace changes outside the NFS
-request path, such as sync engines.
+The publisher calls `NfsServerControl::reserve_directory_mutation(&parent)`
+before changing the storage namespace. Holding its guard fences grants on that
+server until the change is visible. A directory can be reserved before its
+first filehandle exists. For a cross-directory rename, reserve both parents.
+Overlapping reservations keep grants fenced until the last publisher finishes.
 
-Add an optional public method on `NfsServer` or a cloneable handle returned by
-the builder:
+Grant admission covers the metadata read and registration of the delegation.
+A publisher first closes admission to fresh grants, waits for earlier grant
+requests to finish registering, and then recalls the resulting holders.
+Reserve before taking storage locks needed by these grants or callbacks.
+DELEGRETURN and callback processing run independently. A background publisher
+owns the guard through publication even if its caller is cancelled.
 
-```rust
-pub async fn recall_directory(&self, handle: &F::Handle) -> FsResult<()>;
-```
-
-or:
-
-```rust
-pub struct NfsControl { ... }
-
-impl NfsControl {
-    pub async fn recall_directory_by_handle<H>(&self, handle: &H) -> FsResult<()>;
-}
-```
-
-The handle-based API should resolve the backend handle to the internal
-`ServerObject` using existing object mapping. This lets portal-sync recall a
-delegation before applying a remote link/unlink/rename to its store-backed
-directory.
-
-If the object is unknown because the directory has not been exposed to the NFS
-client yet, the method is a no-op.
+The original `recall_directory` operation remains a snapshot of current
+holders. The daemon's `RECALL /` diagnostic exercises that operation.
 
 ## Operation Handling
 

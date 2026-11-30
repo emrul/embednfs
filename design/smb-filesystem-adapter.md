@@ -347,10 +347,13 @@ definitively aborted. If publication continues after its caller is cancelled,
 the publisher retains the reservation. Wait for clients outside any lock they
 need to return a delegation or process a lease break.
 
-To test the design, pause an NFS namespace change between recall and
-publication. Try to obtain a fresh directory delegation during the pause and
-repeat with the caller cancelled. Both must defer grants until the new version
-is visible or publication has aborted. The first SMB extension worth testing
+The NFS server now implements per-directory reservations. TCP integration tests
+pause a namespace change after recall, cancel a caller whose publisher
+continues running, and verify that the next successful grant carries the
+published directory version. A second test pauses an NFS REMOVE in the backend
+and requests a delegation from another client. The reservation applies to one
+NFS server instance. Coordination with other servers and the SMB lease engine
+still requires a shared storage identity and admission mechanism. The first SMB extension worth testing
 would be file read caching on a workload with repeated reads. Enabling it on a
 mutable tree requires all writers to participate in the reservation.
 [RFC 8881 delegation recall](https://www.rfc-editor.org/rfc/rfc8881.html#section-10.9.2)

@@ -85,6 +85,15 @@ impl StateManager {
         Ok(Stateid4 { seqid: 1, other })
     }
 
+    pub(crate) async fn holds_directory_delegation(
+        &self,
+        object: &ServerObject,
+        clientid: Clientid4,
+    ) -> bool {
+        let inner = self.inner.read().await;
+        Self::find_live_directory_delegation(&inner, object, clientid).is_some()
+    }
+
     /// Grant a read-only directory delegation when the client and server
     /// limits allow it.
     pub(crate) async fn grant_directory_delegation(

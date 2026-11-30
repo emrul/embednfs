@@ -39,7 +39,7 @@ pub async fn start_server_with_identity(identity: NfsServerIdentity) -> u16 {
     start_server_instance(server).await
 }
 
-async fn start_server_instance<F: FileSystem>(server: NfsServer<F>) -> u16 {
+pub async fn start_server_instance<F: FileSystem>(server: NfsServer<F>) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
 
