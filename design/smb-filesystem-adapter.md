@@ -326,7 +326,7 @@ separate validation in the profile spike results.
 
 ## Sharing cache invalidation across NFS and SMB
 
-On main after v0.6.0, a filesystem can expose one `Arc<CacheDomain<Handle>>`
+Starting with v0.7.0, a filesystem can expose one `Arc<CacheDomain<Handle>>`
 through `FileSystem::cache_domain`. Every adapter for the same live storage
 objects must share that instance and identify each object by the same stable
 handle, including through hard links. For an in-memory example, pass an

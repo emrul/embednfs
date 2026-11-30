@@ -38,18 +38,18 @@ The workspace contains four crates.
 ## Use this fork
 
 The crates.io packages belong to the upstream project. To use this fork’s
-v0.6.0 API, select the crate you need from the Git tag.
+v0.7.0 API, select the crate you need from the Git tag.
 
 ```bash
-cargo add embednfs --git https://github.com/emrul/embednfs --tag v0.6.0
+cargo add embednfs --git https://github.com/emrul/embednfs --tag v0.7.0
 # For Windows shares, also add the SMB adapter.
-cargo add embednfs-smb --git https://github.com/emrul/embednfs --tag v0.6.0
+cargo add embednfs-smb --git https://github.com/emrul/embednfs --tag v0.7.0
 ```
 
 The checkout pins the development compiler in [rust-toolchain.toml](rust-toolchain.toml).
 For applications using these crates as dependencies, the declared minimum Rust
 versions are 1.88 for NFS and 1.95 for the optional SMB adapter.
-[Release notes](https://github.com/emrul/embednfs/releases/tag/v0.6.0)
+[Release notes](https://github.com/emrul/embednfs/releases/tag/v0.7.0)
 
 ## NFS quick start
 
@@ -81,16 +81,16 @@ mount -t nfs4 -o vers=4.2,proto=tcp,port=2049 127.0.0.1:/ /mnt/embednfs
 
 ## Serve a Windows share
 
-On the development branch, managed registration requires server-side signing.
+Starting with v0.7.0, managed SMB share registration requires server-side signing.
 Start the SMB server on loopback with `SmbServer::builder().require_signing(true)`
-and provision its SMB user. Set the same option explicitly when using v0.6.0. Pass the subtree’s
+and provision its SMB user. Pass the subtree’s
 root handle and that user’s storage request context to
 `register_filesystem_share`. Windows applications can then open a path such as
 `\\localhost\home\report.docx` directly over SMB. Keep the returned
 `ManagedShare` to call `downgrade().await` or `retire().await` as access changes.
 
-Use one writable adapter per tree so it can track the last writer. On main after
-v0.6.0, managed read-only shares can grant SMB file read leases when every
+Use one writable adapter per tree so it can track the last writer. In v0.7.0,
+managed read-only shares can grant SMB file read leases when every
 writer participates in the filesystem’s shared `CacheDomain`. Writable SMB
 shares continue to serve uncached I/O. The embedding application owns
 storage persistence, Windows account mapping and any registry-hive checkpoint
@@ -126,7 +126,7 @@ cargo run -p embednfsd --release
 
 Directory delegations are disabled by default. Embedders that mutate the backing
 namespace outside the NFS request path should keep an `NfsServerControl` handle
-and, on main after v0.6.0, reserve each affected parent before applying a change.
+and reserve each affected parent before applying a change.
 
 ```rust
 let reservation = control.reserve_directory_mutation(&parent).await?;
