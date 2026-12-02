@@ -20,6 +20,7 @@ pub(super) fn reply_header_size(rpc_header_size: usize, tag: &str) -> usize {
 
 pub(super) struct ReplyBudget {
     limits: ReplyLimits,
+    oversized_response: NfsStat4,
     used: usize,
     scratch: BytesMut,
 }
@@ -28,9 +29,29 @@ impl ReplyBudget {
     pub(super) fn new(limits: ReplyLimits, header_size: usize) -> Self {
         Self {
             limits,
+            oversized_response: NfsStat4::RepTooBig,
             used: header_size,
             scratch: BytesMut::new(),
         }
+    }
+
+    pub(super) fn for_v4_0(header_size: usize) -> Self {
+        let mut budget = Self::new(
+            ReplyLimits {
+                max_response: super::MAX_LEGACY_REPLY_SIZE,
+                max_cached: None,
+            },
+            header_size,
+        );
+        budget.oversized_response = NfsStat4::Resource;
+        budget
+    }
+
+    fn check_size(&self, size: usize) -> Result<(), NfsStat4> {
+        self.limits.check(size).map_err(|status| match status {
+            NfsStat4::RepTooBig => self.oversized_response,
+            other => other,
+        })
     }
 
     pub(super) fn check_operation(
@@ -45,7 +66,9 @@ impl ReplyBudget {
             NfsArgop4::Close(_)
             | NfsArgop4::Lock(_)
             | NfsArgop4::Locku(_)
+            | NfsArgop4::OpenConfirm(_)
             | NfsArgop4::OpenDowngrade(_)
+            | NfsArgop4::SetClientId(_)
             | NfsArgop4::Write(_) => 24,
             NfsArgop4::Commit(_) => 16,
             NfsArgop4::Create(_) => 32,
@@ -63,7 +86,7 @@ impl ReplyBudget {
             }
             _ => OP_HEADER_SIZE,
         };
-        self.limits.check(self.used + size + next_error)
+        self.check_size(self.used + size + next_error)
     }
 
     pub(super) fn accept_result(
@@ -88,7 +111,7 @@ impl ReplyBudget {
                 self.scratch.len()
             }
         };
-        self.limits.check(self.used + size + next_error)?;
+        self.check_size(self.used + size + next_error)?;
         self.used += size;
         Ok(())
     }

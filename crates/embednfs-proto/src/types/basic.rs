@@ -116,6 +116,8 @@ pub enum NfsStat4 {
     WrongSec = 10016,
     /// A conflicting client identity is already registered.
     ClidInuse = 10017,
+    /// The server exhausted resources processing an NFSv4.0 COMPOUND.
+    Resource = 10018,
     /// The filesystem has moved or is represented by a referral.
     Moved = 10019,
     /// The operation requires a current filehandle.
@@ -297,6 +299,7 @@ impl NfsStat4 {
             10015 => NfsStat4::ShareDenied,
             10016 => NfsStat4::WrongSec,
             10017 => NfsStat4::ClidInuse,
+            10018 => NfsStat4::Resource,
             10019 => NfsStat4::Moved,
             10020 => NfsStat4::Nofilehandle,
             10021 => NfsStat4::MinorVersMismatch,

@@ -351,32 +351,33 @@ pub fn encode_rpc_call(
 
 /// Encode a successful RPC reply header.
 pub fn encode_rpc_reply_accepted(dst: &mut BytesMut, xid: u32) {
+    encode_rpc_accepted_status(dst, xid, AcceptStat::Success);
+}
+
+/// Encode an accepted RPC reply with SYSTEM_ERR.
+pub fn encode_rpc_reply_system_err(dst: &mut BytesMut, xid: u32) {
+    encode_rpc_accepted_status(dst, xid, AcceptStat::SystemErr);
+}
+
+fn encode_rpc_accepted_status(dst: &mut BytesMut, xid: u32, status: AcceptStat) {
     xid.encode(dst);
     MsgType::Reply.encode(dst);
     ReplyStat::Accepted.encode(dst);
     // Verifier: AUTH_NONE
     OpaqueAuth::null().encode(dst);
-    AcceptStat::Success.encode(dst);
+    status.encode(dst);
 }
 
 /// Encode an RPC reply with PROG_MISMATCH.
 pub fn encode_rpc_reply_prog_mismatch(dst: &mut BytesMut, xid: u32, low: u32, high: u32) {
-    xid.encode(dst);
-    MsgType::Reply.encode(dst);
-    ReplyStat::Accepted.encode(dst);
-    OpaqueAuth::null().encode(dst);
-    AcceptStat::ProgMismatch.encode(dst);
+    encode_rpc_accepted_status(dst, xid, AcceptStat::ProgMismatch);
     low.encode(dst);
     high.encode(dst);
 }
 
 /// Encode an RPC reply with PROC_UNAVAIL.
 pub fn encode_rpc_reply_proc_unavail(dst: &mut BytesMut, xid: u32) {
-    xid.encode(dst);
-    MsgType::Reply.encode(dst);
-    ReplyStat::Accepted.encode(dst);
-    OpaqueAuth::null().encode(dst);
-    AcceptStat::ProcUnavail.encode(dst);
+    encode_rpc_accepted_status(dst, xid, AcceptStat::ProcUnavail);
 }
 
 /// Encode an RPC reply rejected due to authentication failure.

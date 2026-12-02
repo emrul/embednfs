@@ -197,7 +197,10 @@ impl StateManager {
                 .maxresponsesize_cached
                 .min(args.fore_chan_attrs.maxresponsesize)
                 .min(MAX_CACHED_RESPONSE),
-            maxoperations: args.fore_chan_attrs.maxoperations.min(MAX_FORE_CHAN_SLOTS),
+            maxoperations: args
+                .fore_chan_attrs
+                .maxoperations
+                .min(super::MAX_COMPOUND_OPERATIONS),
             maxrequests: max_slots as u32,
             rdma_ird: vec![],
         };

@@ -679,6 +679,7 @@ impl<F: FileSystem> NfsServer<F> {
         current_stateid: Option<Stateid4>,
         sequence_clientid: Option<Clientid4>,
     ) -> NfsResop4 {
+        let count = args.count.min(super::super::MAX_READ_SIZE);
         let (_, object) = match self.resolve_object(current_fh).await {
             Ok(resolved) => resolved,
             Err(status) => return NfsResop4::Read(status, None),
@@ -693,7 +694,7 @@ impl<F: FileSystem> NfsServer<F> {
                     sequence_clientid,
                     is_write: false,
                     offset: args.offset,
-                    length: args.count as u64,
+                    length: count as u64,
                 },
             )
             .await
@@ -730,10 +731,10 @@ impl<F: FileSystem> NfsServer<F> {
                 if let Err(status) = self.require_access(request_ctx, id, AccessMask::READ).await {
                     return NfsResop4::Read(status, None);
                 }
-                self.read(request_ctx, id, args.offset, args.count).await
+                self.read(request_ctx, id, args.offset, count).await
             }
             ServerObject::NamedAttrFile { parent, name } => {
-                self.xattr_read_slice(request_ctx, parent, &name, args.offset, args.count)
+                self.xattr_read_slice(request_ctx, parent, &name, args.offset, count)
                     .await
             }
             ServerObject::NamedAttrDir(_) => Err(FsError::IsDirectory),

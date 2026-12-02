@@ -86,6 +86,22 @@ mod tests {
     }
 
     #[test]
+    fn compound_operation_limit_leaves_the_tail_undecoded() {
+        let mut wire = BytesMut::new();
+        String::new().encode(&mut wire);
+        1u32.encode(&mut wire);
+        2u32.encode(&mut wire);
+        OP_PUTROOTFH.encode(&mut wire);
+        OP_GETFH.encode(&mut wire);
+
+        let mut source = wire.freeze();
+        let (args, count) = Compound4Args::decode_with_max_operations(&mut source, 1).unwrap();
+        assert_eq!(count, 2);
+        assert!(matches!(args.argarray.as_slice(), [NfsArgop4::Putrootfh]));
+        assert_eq!(u32::decode(&mut source).unwrap(), OP_GETFH);
+    }
+
+    #[test]
     fn test_create_decodes_default_arm_as_unsupported_type() {
         let mut buf = BytesMut::new();
         "create".to_string().encode(&mut buf);

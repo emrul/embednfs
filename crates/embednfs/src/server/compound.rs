@@ -23,6 +23,7 @@ impl<F: FileSystem> NfsServer<F> {
     pub(super) async fn handle_compound(
         &self,
         args: Compound4Args,
+        total_ops: usize,
         mut prepared_sequence: Option<NfsResop4>,
         request_ctx: &RequestContext,
         connection_id: u64,
@@ -31,10 +32,7 @@ impl<F: FileSystem> NfsServer<F> {
         let op_names: Vec<&'static str> = args.argarray.iter().map(argop_name).collect();
         debug!(
             "COMPOUND: tag={:?}, minorversion={}, ops={}, sequence={:?}",
-            args.tag,
-            args.minorversion,
-            args.argarray.len(),
-            op_names
+            args.tag, args.minorversion, total_ops, op_names
         );
 
         if !matches!(args.minorversion, 0..=2) {
@@ -45,7 +43,6 @@ impl<F: FileSystem> NfsServer<F> {
             };
         }
 
-        let total_ops = args.argarray.len();
         let first_op = args.argarray.first();
         let starts_with_sequence = matches!(first_op, Some(NfsArgop4::Sequence(_)));
         let leading_sequence_sessionid = match first_op {

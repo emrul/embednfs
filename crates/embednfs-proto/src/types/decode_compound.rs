@@ -7,18 +7,31 @@ use super::*;
 impl Compound4Args {
     /// Decodes one NFS COMPOUND request from the source bytes.
     pub fn decode(src: &mut Bytes) -> XdrResult<Self> {
+        Self::decode_with_max_operations(src, usize::MAX).map(|(args, _)| args)
+    }
+
+    /// Decodes a COMPOUND and returns the declared operation count.
+    ///
+    /// If the count exceeds `limit`, only the first operation is decoded so
+    /// the server can return an operation-specific error. The caller must
+    /// reject the oversized request before executing any operation.
+    pub fn decode_with_max_operations(src: &mut Bytes, limit: usize) -> XdrResult<(Self, usize)> {
         let tag = String::decode(src)?;
         let minorversion = u32::decode(src)?;
         let count = u32::decode(src)? as usize;
-        let mut argarray = Vec::with_capacity(count.min(64));
-        for _ in 0..count {
+        let decoded_count = if count > limit { 1 } else { count };
+        let mut argarray = Vec::with_capacity(decoded_count.min(64));
+        for _ in 0..decoded_count {
             argarray.push(decode_nfs_argop4(src)?);
         }
-        Ok(Compound4Args {
-            tag,
-            minorversion,
-            argarray,
-        })
+        Ok((
+            Compound4Args {
+                tag,
+                minorversion,
+                argarray,
+            },
+            count,
+        ))
     }
 }
 

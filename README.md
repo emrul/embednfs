@@ -256,6 +256,10 @@ are full. Registering more objects requires capacity. Use
 `NfsServerControl::retire_handles` when withdrawing backend handles to release
 their registry entries and any associated named-attribute state.
 
+COMPOUND requests carry at most 64 operations. NFSv4.1 and v4.2 sessions may
+negotiate lower operation counts and reply sizes. NFSv4.0 replies have a 4 MiB
+budget across RPC fragments.
+
 ## Filesystem API
 
 The filesystem API is handle-based and models the exported filesystem rather than the raw backing store. Weak backends such as exFAT- or S3-style adapters are expected to provide stable handles, exported attrs, and any overlay metadata they need behind the trait.

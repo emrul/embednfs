@@ -10,7 +10,7 @@ use embednfs_proto::xdr::*;
 use embednfs_proto::*;
 
 use crate::fs::FileSystem;
-use crate::session::{SequenceReplay, SequenceReply};
+use crate::session::{MAX_COMPOUND_OPERATIONS, SequenceReplay, SequenceReply};
 
 use super::compound::{
     error_res_for_op, res_status, sequence_error_compound, sequence_only_compound,
@@ -223,10 +223,18 @@ impl<F: FileSystem> NfsServer<F> {
 
         match call.proc_num {
             1 => {
-                encode_rpc_reply_accepted(&mut response, call.xid);
                 let compound_payload = src.clone();
-                match Compound4Args::decode(&mut src) {
-                    Ok(args) => {
+                match Compound4Args::decode_with_max_operations(
+                    &mut src,
+                    MAX_COMPOUND_OPERATIONS as usize,
+                ) {
+                    Ok((args, operation_count)) => {
+                        if args.minorversion == 0 && operation_count > args.argarray.len() {
+                            // NFSv4.0 has no compound-wide operation limit error.
+                            encode_rpc_reply_system_err(&mut response, call.xid);
+                            return Some(response.freeze());
+                        }
+                        encode_rpc_reply_accepted(&mut response, call.xid);
                         let request_ctx = Self::request_context(&call.cred);
                         let rpc_header_size = response.len();
                         let header_size = reply_header_size(rpc_header_size, &args.tag);
@@ -242,7 +250,7 @@ impl<F: FileSystem> NfsServer<F> {
                                             seq_args,
                                             fingerprint,
                                             connection_id,
-                                            args.argarray.len(),
+                                            operation_count,
                                             request_size,
                                             header_size
                                                 + SEQUENCE_RESULT_SIZE
@@ -291,12 +299,17 @@ impl<F: FileSystem> NfsServer<F> {
                             None
                         };
 
-                        let budget = replay_token
-                            .as_ref()
-                            .map(|token| ReplyBudget::new(token.reply_limits, header_size));
+                        let budget = if args.minorversion == 0 {
+                            Some(ReplyBudget::for_v4_0(header_size))
+                        } else {
+                            replay_token
+                                .as_ref()
+                                .map(|token| ReplyBudget::new(token.reply_limits, header_size))
+                        };
                         let result = self
                             .handle_compound(
                                 args,
+                                operation_count,
                                 prepared_sequence,
                                 &request_ctx,
                                 connection_id,
@@ -319,6 +332,7 @@ impl<F: FileSystem> NfsServer<F> {
                     }
                     Err(e) => {
                         warn!("Failed to decode COMPOUND: {e}");
+                        encode_rpc_reply_accepted(&mut response, call.xid);
                         Compound4Res {
                             status: NfsStat4::BadXdr,
                             tag: String::new(),

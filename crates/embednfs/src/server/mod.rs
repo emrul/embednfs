@@ -24,6 +24,9 @@ use crate::session::{StateLimits, StateManager};
 const RPC_LAST_FRAGMENT: u32 = 0x8000_0000;
 const RPC_FRAG_LEN_MASK: u32 = 0x7fff_ffff;
 const MAX_FRAGMENT_SIZE: usize = 2 * 1024 * 1024;
+const MAX_LEGACY_REPLY_SIZE: usize = 2 * MAX_FRAGMENT_SIZE;
+// Leave room for the RPC and COMPOUND headers in a maximum-size reply.
+const MAX_READ_SIZE: u32 = MAX_LEGACY_REPLY_SIZE as u32 - 1024;
 const CONN_BUF_SIZE: usize = 65_536;
 
 type NfsResult<T> = FsResult<T>;
@@ -486,7 +489,9 @@ impl<F: FileSystem> NfsServer<F> {
     }
 
     fn limits(&self) -> FsLimits {
-        self.fs.limits()
+        let mut limits = self.fs.limits();
+        limits.max_read = limits.max_read.min(MAX_READ_SIZE);
+        limits
     }
 
     async fn statfs(&self, ctx: &RequestContext, id: ObjectId) -> NfsResult<FsStats> {
