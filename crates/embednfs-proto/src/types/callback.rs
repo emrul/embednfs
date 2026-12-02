@@ -19,10 +19,15 @@ pub struct ReferringCall {
 /// Arguments for `CB_SEQUENCE`.
 #[derive(Debug, Clone)]
 pub struct CbSequenceArgs4 {
+    /// Session used for the callback.
     pub sessionid: Sessionid4,
+    /// Sequence number of this callback within the selected backchannel slot.
     pub sequenceid: Sequenceid4,
+    /// Backchannel slot used by the callback.
     pub slotid: Slotid4,
+    /// Highest backchannel slot in use.
     pub highest_slotid: Slotid4,
+    /// Whether the client should cache the complete callback reply.
     pub cachethis: bool,
     /// Original grant for a callback that can race the forechannel reply.
     pub referring_call: Option<ReferringCall>,
@@ -48,10 +53,15 @@ impl XdrEncode for CbSequenceArgs4 {
 /// Successful result payload for `CB_SEQUENCE`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CbSequenceResOk4 {
+    /// Session used for the callback.
     pub sessionid: Sessionid4,
+    /// Sequence number of this callback within the selected backchannel slot.
     pub sequenceid: Sequenceid4,
+    /// Backchannel slot used by the callback.
     pub slotid: Slotid4,
+    /// Highest backchannel slot the client currently accepts.
     pub highest_slotid: Slotid4,
+    /// Highest backchannel slot the client would prefer to make available.
     pub target_highest_slotid: Slotid4,
 }
 
@@ -73,8 +83,11 @@ impl XdrDecode for CbSequenceResOk4 {
 /// Arguments for `CB_RECALL`.
 #[derive(Debug, Clone)]
 pub struct CbRecallArgs4 {
+    /// Delegation stateid to return to the server.
     pub stateid: Stateid4,
+    /// Whether the server intends to truncate the object after recall.
     pub truncate: bool,
+    /// Filehandle of the object whose delegation is being recalled.
     pub fh: NfsFh4,
 }
 
@@ -89,7 +102,9 @@ impl XdrEncode for CbRecallArgs4 {
 /// A callback operation sent by the server.
 #[derive(Debug, Clone)]
 pub enum NfsCbArgop4 {
+    /// Starts a backchannel COMPOUND on a session slot.
     Sequence(CbSequenceArgs4),
+    /// Requests the return of a delegation.
     Recall(CbRecallArgs4),
 }
 
@@ -111,7 +126,9 @@ impl XdrEncode for NfsCbArgop4 {
 /// A callback operation result returned by the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NfsCbResop4 {
+    /// Operation status followed by the slot result on success.
     Sequence(NfsStat4, Option<CbSequenceResOk4>),
+    /// Status of the delegation recall request.
     Recall(NfsStat4),
 }
 
@@ -136,9 +153,13 @@ impl XdrDecode for NfsCbResop4 {
 /// A `CB_COMPOUND` request.
 #[derive(Debug, Clone)]
 pub struct CbCompound4Args {
+    /// Requester-supplied tag echoed in the callback reply.
     pub tag: String,
+    /// NFS minor version for this callback.
     pub minorversion: u32,
+    /// NFSv4.0 callback identifier. It is ignored in NFSv4.1.
     pub callback_ident: u32,
+    /// Callback operations in execution order.
     pub argarray: Vec<NfsCbArgop4>,
 }
 

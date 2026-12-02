@@ -2,13 +2,17 @@
 
 mod basic;
 mod callback;
+mod compound;
 mod constants;
+mod layout;
 mod operations;
 mod session;
 
 pub use basic::*;
 pub use callback::*;
+pub use compound::*;
 pub use constants::*;
+pub use layout::*;
 pub use operations::*;
 pub use session::*;
 

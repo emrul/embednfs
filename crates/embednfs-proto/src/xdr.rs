@@ -1,18 +1,26 @@
-/// XDR (External Data Representation) encoding and decoding.
-///
-/// Implements RFC 4506 XDR encoding, used as the wire format for NFS.
+//! XDR encoding and decoding primitives for RFC 4506.
+
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use std::io;
 
 #[derive(Debug)]
+/// An encoding, decoding, or I/O failure encountered while processing XDR.
 pub enum XdrError {
+    /// The input ended before the requested value could be read.
     Underflow,
+    /// The size or count cannot be represented or exceeds the caller's limit.
     Overflow,
+    /// The wire discriminant is unrecognized.
     InvalidEnum(u32),
+    /// The wire boolean is neither zero nor one.
     InvalidBool(u32),
+    /// The supplied string is not valid UTF-8.
     InvalidUtf8,
+    /// The encoded string length exceeds its limit.
     StringTooLong(usize),
+    /// The encoded opaque length or element count exceeds its limit.
     OpaqueTooLong(usize),
+    /// An underlying I/O operation failed.
     Io(io::Error),
 }
 
@@ -33,12 +41,15 @@ impl std::fmt::Display for XdrError {
 
 impl std::error::Error for XdrError {}
 
+/// Result of an XDR codec operation.
 pub type XdrResult<T> = Result<T, XdrError>;
 
 /// Trait for types that can be encoded to XDR.
 pub trait XdrEncode {
+    /// Appends the XDR representation of the value to the destination.
     fn encode(&self, dst: &mut BytesMut);
 
+    /// Encodes the value into a new immutable byte buffer.
     fn to_bytes(&self) -> Bytes {
         let mut buf = BytesMut::with_capacity(256);
         self.encode(&mut buf);
@@ -48,6 +59,7 @@ pub trait XdrEncode {
 
 /// Trait for types that can be decoded from XDR.
 pub trait XdrDecode: Sized {
+    /// Decodes one XDR value and advances the source past the consumed bytes.
     fn decode(src: &mut Bytes) -> XdrResult<Self>;
 }
 

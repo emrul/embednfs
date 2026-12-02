@@ -9,8 +9,7 @@ fn auth_sys_cred() -> OpaqueAuth {
     }
 }
 
-/// The default server advertises AUTH_SYS and AUTH_NONE through SECINFO_NO_NAME,
-/// preserving the historical flavor set and order.
+/// The default server advertises AUTH_SYS and AUTH_NONE through SECINFO_NO_NAME, preserving the historical flavor set and order.
 /// Origin: backward-compatibility check for the auth-flavor policy.
 /// RFC: RFC 8881 §18.45.3; RFC 5531 §8.2.
 #[tokio::test]
@@ -40,8 +39,7 @@ async fn test_default_server_advertises_sys_and_none() {
     );
 }
 
-/// A sys-only server advertises exactly AUTH_SYS through SECINFO. Driven over
-/// minor version 0 with AUTH_SYS so it needs no AUTH_NONE session setup.
+/// A sys-only server advertises exactly AUTH_SYS through SECINFO. Driven over minor version 0 with AUTH_SYS so it needs no AUTH_NONE session setup.
 /// Origin: SECINFO must reflect the configured auth policy.
 /// RFC: RFC 8881 §18.29.3; RFC 5531 §8.2.
 #[tokio::test]
@@ -100,9 +98,7 @@ async fn test_sys_only_accepts_auth_none_null_procedure() {
     assert!(resp.is_empty());
 }
 
-/// A sys-only server rejects an AUTH_NONE operation at the RPC layer with
-/// `AUTH_TOOWEAK`. The reply is MSG_DENIED, so the COMPOUND is never decoded and
-/// the backend is never reached.
+/// A sys-only server rejects an AUTH_NONE operation at the RPC layer with `AUTH_TOOWEAK`. The reply is MSG_DENIED, so the COMPOUND is never decoded and the backend is never reached.
 /// Origin: protocol-boundary enforcement of the auth policy.
 /// RFC: RFC 5531 §9.2 (AUTH_TOOWEAK).
 #[tokio::test]
@@ -162,8 +158,7 @@ async fn test_sys_only_accepts_valid_auth_sys() {
     assert_eq!(op_status, NfsStat4::Ok as u32);
 }
 
-/// A sys-only server still rejects a malformed AUTH_SYS credential with
-/// `AUTH_BADCRED`, not `AUTH_TOOWEAK` — the flavor is allowed, the body is not.
+/// A sys-only server still rejects a malformed AUTH_SYS credential with `AUTH_BADCRED`, not `AUTH_TOOWEAK` — the flavor is allowed, the body is not.
 /// Origin: malformed-credential handling must be unchanged by the policy.
 /// RFC: RFC 5531 §9.2 (AUTH_BADCRED).
 #[tokio::test]

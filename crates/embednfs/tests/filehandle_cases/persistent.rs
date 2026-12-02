@@ -50,6 +50,9 @@ async fn session(port: u16) -> (TcpStream, [u8; 16]) {
     (stream, sessionid)
 }
 
+/// A persistent filehandle still resolves after a server restart.
+/// Origin: Persistent filehandle round trip through two server instances.
+/// RFC: RFC 8881 §4.2.2.
 #[tokio::test]
 async fn a_filehandle_resolves_again_after_a_restart() {
     let fs = PersistentMemFs::new(populated_fs(&["a.txt"]).await);
@@ -80,6 +83,9 @@ async fn a_filehandle_resolves_again_after_a_restart() {
     );
 }
 
+/// A persistent filehandle for a removed object is stale after restart.
+/// Origin: Backend object removal before restarting the server.
+/// RFC: RFC 8881 §4.2.2.
 #[tokio::test]
 async fn a_removed_object_is_stale_after_a_restart() {
     let fs = PersistentMemFs::new(populated_fs(&["a.txt"]).await);
@@ -107,6 +113,9 @@ async fn a_removed_object_is_stale_after_a_restart() {
     );
 }
 
+/// An initializing backend can defer persistent filehandle resolution.
+/// Origin: A backend that delays decoding handles after restart.
+/// RFC: RFC 8881 §15.1.1.3.
 #[tokio::test]
 async fn a_backend_that_is_not_ready_yet_answers_delay() {
     let fs = PersistentMemFs::new(populated_fs(&["a.txt"]).await);
@@ -130,6 +139,9 @@ async fn a_backend_that_is_not_ready_yet_answers_delay() {
     );
 }
 
+/// A retired persistent handle stays stale while the backend can still decode it.
+/// Origin: Explicit object retirement while backing storage remains available.
+/// RFC: RFC 8881 §4.2.2.
 #[tokio::test]
 async fn a_retired_handle_stays_stale_even_when_decodable() {
     let fs = PersistentMemFs::new(populated_fs(&["a.txt"]).await);
@@ -161,6 +173,9 @@ async fn a_retired_handle_stays_stale_even_when_decodable() {
     );
 }
 
+/// A client reclaims its open using the persistent filehandle after restart.
+/// Origin: Client OPEN reclaim against a new server instance.
+/// RFC: RFC 8881 §§8.4.2, 18.16.3.
 #[tokio::test]
 async fn a_client_reclaims_its_open_after_a_restart() {
     let fs = PersistentMemFs::new(populated_fs(&["a.txt"]).await);
@@ -183,6 +198,9 @@ async fn a_client_reclaims_its_open_after_a_restart() {
     );
 }
 
+/// A boot-scoped filehandle cannot be reused after restarting the server.
+/// Origin: Restart coverage for a backend without persistent handles.
+/// RFC: RFC 8881 §4.2.3.
 #[tokio::test]
 async fn a_backend_without_persistence_keeps_boot_scoped_handles() {
     let port = start_server_with_fs(populated_fs(&["a.txt"]).await).await;

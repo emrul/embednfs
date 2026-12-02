@@ -84,11 +84,7 @@ fn current(stateid: &Stateid4) -> Stateid4 {
     }
 }
 
-/// A second OPEN by the same open-owner upgrades the first: same `other`,
-/// bumped seqid, union of access. This is the S17 livelock: a writer process
-/// and a `tail -f` reader of the same user share one Linux open-owner. Before
-/// the fix the READ open minted a fresh read-only stateid, the client sent its
-/// WRITEs on it, got `NFS4ERR_OPENMODE`, re-opened, and looped forever.
+/// A second OPEN by the same open-owner upgrades the first: same `other`, bumped seqid, union of access. This is the S17 livelock: a writer process and a `tail -f` reader of the same user share one Linux open-owner. Before the fix the READ open minted a fresh read-only stateid, the client sent its WRITEs on it, got `NFS4ERR_OPENMODE`, re-opened, and looped forever.
 /// Origin: Kasm spike S17 (`tail -f` on the KasmVNC log).
 /// RFC: RFC 8881 §18.16.3, §9.1.2.
 #[tokio::test]
@@ -136,6 +132,7 @@ async fn test_same_owner_write_then_read_open_keeps_write_access() {
 }
 
 /// The reverse order: READ first, then WRITE, by one owner.
+/// Origin: Repeat OPEN with increasing access for the same owner.
 /// RFC: RFC 8881 §18.16.3.
 #[tokio::test]
 async fn test_same_owner_read_then_write_open_upgrades() {
@@ -173,9 +170,9 @@ async fn test_same_owner_read_then_write_open_upgrades() {
     );
 }
 
-/// Different open-owners still get independent opens: the reader's stateid
-/// stays read-only even while another owner holds the file open for write.
-/// RFC: RFC 8881 §9.1.2, §18.32.3.
+/// Different open-owners still get independent opens: the reader's stateid stays read-only even while another owner holds the file open for write.
+/// Origin: Independent open owners sharing one file.
+/// RFC: RFC 8881 §18.16.3.
 #[tokio::test]
 async fn test_different_owners_keep_separate_open_state() {
     let fs = populated_fs(&["shared.txt"]).await;
@@ -212,9 +209,9 @@ async fn test_different_owners_keep_separate_open_state() {
     );
 }
 
-/// An owner's own share reservation never conflicts with its upgrade, but
-/// still binds every other owner, and the union of deny bits is enforced.
-/// RFC: RFC 8881 §9.7, §18.16.3.
+/// An owner's own share reservation never conflicts with its upgrade, but still binds every other owner, and the union of deny bits is enforced.
+/// Origin: Share reservation checks across open owners.
+/// RFC: RFC 8881 §18.16.3.
 #[tokio::test]
 async fn test_share_deny_ignores_own_open_but_binds_others() {
     let fs = populated_fs(&["deny.txt"]).await;
@@ -264,9 +261,9 @@ async fn test_share_deny_ignores_own_open_but_binds_others() {
     );
 }
 
-/// CLOSE releases the whole combined open; a later OPEN by the same owner
-/// starts a fresh open state.
-/// RFC: RFC 8881 §18.2.3.
+/// CLOSE releases the whole combined open; a later OPEN by the same owner starts a fresh open state.
+/// Origin: Repeated OPEN and subsequent CLOSE for one open owner.
+/// RFC: RFC 8881 §§18.2.3, 18.16.3.
 #[tokio::test]
 async fn test_close_releases_combined_open() {
     let fs = populated_fs(&["close.txt"]).await;

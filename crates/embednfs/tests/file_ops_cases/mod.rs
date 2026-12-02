@@ -10,7 +10,9 @@ use crate::common::*;
 
 mod attrs_state;
 mod auth_policy;
+mod io_namespace;
 mod lifecycle;
 mod open_owner;
 mod secinfo_verify;
+mod share_state;
 mod xattrs;

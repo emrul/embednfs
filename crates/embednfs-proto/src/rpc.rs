@@ -1,16 +1,23 @@
+//! ONC RPC message types and codec helpers for RFC 5531.
+
 use crate::xdr::*;
-/// Sun RPC (ONC RPC) message types per RFC 5531.
 use bytes::{Bytes, BytesMut};
 
+/// Version of the ONC RPC wire protocol defined by RFC 5531.
 pub const RPC_VERSION: u32 = 2;
+/// Registered ONC RPC program number for NFS.
 pub const NFS_PROGRAM: u32 = 100003;
+/// NFSv4 ONC RPC program version, shared by all NFSv4 minor versions.
 pub const NFS_V4: u32 = 4;
+/// Default transient program number used for NFS callbacks.
 pub const NFS_CB_PROGRAM: u32 = 0x40000000;
 
 /// RPC message type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MsgType {
+    /// Client request to invoke a procedure.
     Call = 0,
+    /// Server response to a call.
     Reply = 1,
 }
 
@@ -33,7 +40,9 @@ impl XdrDecode for MsgType {
 /// RPC reply status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyStat {
+    /// The RPC layer accepted the message. Procedure dispatch can still fail.
     Accepted = 0,
+    /// The RPC layer rejected the message before procedure dispatch.
     Denied = 1,
 }
 
@@ -56,11 +65,17 @@ impl XdrDecode for ReplyStat {
 /// Accept status in an accepted reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcceptStat {
+    /// The procedure returned a result.
     Success = 0,
+    /// The program is unavailable at the receiver.
     ProgUnavail = 1,
+    /// The receiver did not support the requested program version.
     ProgMismatch = 2,
+    /// The program does not provide the requested procedure.
     ProcUnavail = 3,
+    /// The procedure arguments could not be decoded.
     GarbageArgs = 4,
+    /// A server-side error prevented execution of the procedure.
     SystemErr = 5,
 }
 
@@ -87,20 +102,35 @@ impl XdrDecode for AcceptStat {
 /// Authentication failure status for rejected replies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthStat {
+    /// Authentication succeeded.
     Ok = 0,
+    /// The credential is malformed.
     BadCred = 1,
+    /// The receiver rejected the credential.
     RejectedCred = 2,
+    /// The verifier is malformed.
     BadVerf = 3,
+    /// The receiver rejected an otherwise well-formed verifier.
     RejectedVerf = 4,
+    /// The authentication flavor is insufficient for the request.
     TooWeak = 5,
+    /// The response verifier is invalid.
     InvalidResp = 6,
+    /// Authentication failed for an unspecified reason.
     Failed = 7,
+    /// Kerberos authentication failed.
     KerbGeneric = 8,
+    /// The authentication credential expired.
     TimeExpire = 9,
+    /// The Kerberos ticket file could not be used.
     TktFile = 10,
+    /// The authentication data could not be decoded.
     Decode = 11,
+    /// The authenticated network address does not match.
     NetAddr = 12,
+    /// The RPCSEC_GSS credential could not be accepted.
     RpcsecGssCredProblem = 13,
+    /// The RPCSEC_GSS context could not be used.
     RpcsecGssCtxProblem = 14,
 }
 
@@ -113,10 +143,15 @@ impl XdrEncode for AuthStat {
 /// Auth flavor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthFlavor {
+    /// AUTH_NONE, with an empty credential body.
     None = 0,
+    /// AUTH_SYS, carrying a numeric user ID and group IDs.
     Sys = 1,
+    /// AUTH_SHORT, a short reference to credentials previously established by the server.
     Short = 2,
+    /// AUTH_DH, based on Diffie-Hellman authentication.
     Dh = 3,
+    /// RPCSEC_GSS, which uses a GSS-API security context.
     RpcSecGss = 6,
 }
 
@@ -142,7 +177,9 @@ impl XdrEncode for AuthFlavor {
 /// Opaque auth (credential or verifier).
 #[derive(Debug, Clone)]
 pub struct OpaqueAuth {
+    /// Wire authentication flavor number.
     pub flavor: u32,
+    /// Flavor-specific XDR credential or verifier, up to 400 bytes.
     pub body: Bytes,
 }
 
@@ -162,6 +199,7 @@ impl XdrDecode for OpaqueAuth {
 }
 
 impl OpaqueAuth {
+    /// Constructs an AUTH_NONE credential or verifier with an empty body.
     pub fn null() -> Self {
         OpaqueAuth {
             flavor: 0,
@@ -173,10 +211,15 @@ impl OpaqueAuth {
 /// AUTH_SYS credentials.
 #[derive(Debug, Clone)]
 pub struct AuthSysParams {
+    /// Caller-generated identifier for these credentials.
     pub stamp: u32,
+    /// Machine name supplied by the caller.
     pub machinename: String,
+    /// Caller user ID.
     pub uid: u32,
+    /// Caller primary group ID.
     pub gid: u32,
+    /// Caller supplementary group IDs.
     pub gids: Vec<u32>,
 }
 
@@ -213,12 +256,19 @@ impl XdrEncode for AuthSysParams {
 /// RPC call header.
 #[derive(Debug, Clone)]
 pub struct RpcCallHeader {
+    /// Transaction ID used to match the reply to its call.
     pub xid: u32,
+    /// Version of the ONC RPC wire protocol.
     pub rpcvers: u32,
+    /// Target RPC program number.
     pub prog: u32,
+    /// Version of the target RPC program.
     pub vers: u32,
+    /// Procedure within the target RPC program.
     pub proc_num: u32,
+    /// Authentication credential supplied by the caller.
     pub cred: OpaqueAuth,
+    /// Authentication verifier for this message.
     pub verf: OpaqueAuth,
 }
 
@@ -250,8 +300,11 @@ impl XdrDecode for RpcCallHeader {
 /// RPC reply header accepted by a remote peer.
 #[derive(Debug, Clone)]
 pub struct RpcAcceptedReply {
+    /// Transaction ID used to match the reply to its call.
     pub xid: u32,
+    /// Authentication verifier for this message.
     pub verf: OpaqueAuth,
+    /// Outcome of dispatching the call at the RPC layer.
     pub accept_stat: AcceptStat,
 }
 

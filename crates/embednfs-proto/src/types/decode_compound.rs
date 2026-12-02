@@ -5,6 +5,7 @@ use crate::xdr::*;
 use super::*;
 
 impl Compound4Args {
+    /// Decodes one NFS COMPOUND request from the source bytes.
     pub fn decode(src: &mut Bytes) -> XdrResult<Self> {
         let tag = String::decode(src)?;
         let minorversion = u32::decode(src)?;

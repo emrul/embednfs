@@ -5,6 +5,7 @@ use embednfs_proto::*;
 
 use crate::common::*;
 
+mod named_attr_access;
 mod named_attrs;
 mod readdir;
 mod remove;
