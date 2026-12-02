@@ -12,7 +12,7 @@ rust-version = "1.95"
 async-trait = "0.1.92"
 bytes = "1.12.2"
 embednfs = { version = "0.7.0", path = "../embednfs" }
-smb-server = { version = "0.8.0", default-features = false, git = "https://github.com/emrul/rust-smb-server", rev = "39590eb106765e39659ab1c4ba836f1993ef9413" }
+smb-server = { version = "0.12.2", default-features = false, git = "https://github.com/emrul/rust-smb-server", rev = "54c8139d5b1847bd37f0d8daa86ef4be3fda9207" }
 tokio = { version = "1.54.1", features = ["sync", "rt"] }
 
 [lints]

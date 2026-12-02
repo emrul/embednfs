@@ -2,6 +2,9 @@
 //!
 //! A share is rooted at one filesystem and runs with one storage principal.
 //! Provision its SMB user on the server before serving it.
+//! Delete-on-close requires a nonzero file ID and an implementation of
+//! [`FileSystem::remove_if_file_id`] so the identity check and unlink happen
+//! in one backend transaction.
 
 mod handle;
 mod lifecycle;
@@ -99,6 +102,25 @@ impl<F: FileSystem> Backend<F> {
             return Err(SmbError::AccessDenied);
         }
         Ok(())
+    }
+
+    async fn remove_entry(&self, path: &SmbPath, file_id: Option<u64>) -> SmbResult<()> {
+        let _admitted = self.writable.mutation().await?;
+        let (parent, name) = self.parent(path).await?;
+        self.require(&parent, AccessMask::MODIFY).await?;
+        match file_id {
+            Some(0) => Err(SmbError::NotSupported),
+            Some(file_id) => self
+                .fs
+                .remove_if_file_id(&self.context, &parent, name, self.fsid, file_id)
+                .await
+                .map_err(error),
+            None => self
+                .fs
+                .remove(&self.context, &parent, name)
+                .await
+                .map_err(error),
+        }
     }
 
     async fn move_entry(
@@ -341,10 +363,11 @@ impl<F: FileSystem> ShareBackend for Backend<F> {
     }
 
     async fn unlink(&self, path: &SmbPath) -> SmbResult<()> {
-        let _admitted = self.writable.mutation().await?;
-        let (p, n) = self.parent(path).await?;
-        self.require(&p, AccessMask::MODIFY).await?;
-        self.fs.remove(&self.context, &p, n).await.map_err(error)
+        self.remove_entry(path, None).await
+    }
+
+    async fn unlink_open(&self, path: &SmbPath, file_index: u64) -> SmbResult<()> {
+        self.remove_entry(path, Some(file_index)).await
     }
 
     async fn rename(&self, from: &SmbPath, to: &SmbPath, replace: bool) -> SmbResult<()> {
@@ -386,5 +409,59 @@ impl<F: FileSystem> ShareBackend for Backend<F> {
         v.caller_available_allocation_units = s.avail_bytes / 4096;
         v.max_name_length = self.fs.limits().max_name_bytes;
         Ok(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use embednfs::MemFs;
+
+    #[tokio::test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "The assertions check the status and namespace state before and after removal."
+    )]
+    async fn delete_on_close_requires_the_open_file_id() -> SmbResult<()> {
+        let fs = Arc::new(MemFs::with_cache_domain());
+        let root = fs.root();
+        let context = Arc::new(RequestContext::anonymous());
+        let request = CreateRequest {
+            kind: CreateKind::File,
+            attrs: SetAttrs::default(),
+        };
+        let first = fs
+            .create(&context, &root, "first", request.clone())
+            .await
+            .map_err(error)?;
+        let second = fs
+            .create(&context, &root, "second", request)
+            .await
+            .map_err(error)?;
+        let backend = Backend {
+            fs: fs.clone(),
+            root,
+            fsid: first.attrs.fsid,
+            context: context.clone(),
+            writers: Arc::new(Writers::default()),
+            writable: Arc::new(WriteAccess::new(true)),
+            name: "share".into(),
+        };
+        let path: SmbPath = "second".parse()?;
+
+        assert!(matches!(
+            backend.unlink_open(&path, first.attrs.fileid).await,
+            Err(SmbError::NotFound)
+        ));
+        assert_eq!(
+            fs.lookup(&context, &root, "second").await,
+            Ok(second.handle)
+        );
+        backend.unlink_open(&path, second.attrs.fileid).await?;
+        assert_eq!(
+            fs.lookup(&context, &root, "second").await,
+            Err(FsError::NotFound)
+        );
+        Ok(())
     }
 }
