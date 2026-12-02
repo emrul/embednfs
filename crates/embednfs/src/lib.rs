@@ -26,4 +26,4 @@ pub use server::{
     AuthPolicy, CacheDomain, CacheMutation, DelegationConfig, DirectoryMutation, IdMapper,
     NfsServer, NfsServerBuilder, NfsServerControl, NumericIdMapper, ReadCacheGrant,
 };
-pub use session::InvalidationCounts;
+pub use session::{InvalidationCounts, StateLimits};

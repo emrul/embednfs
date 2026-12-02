@@ -33,6 +33,11 @@ pub(crate) struct SynthMeta {
     pub named_attr_count: Option<u64>,
 }
 
+pub(super) struct RegisteredSynthMeta {
+    pub attrs: SynthMeta,
+    pub _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct LockRange {
     pub locktype: NfsLockType4,
@@ -134,7 +139,7 @@ pub(super) struct StateInner {
     pub delegations: HashMap<[u8; 12], DelegationState>,
     pub dir_delegations: HashMap<ServerObject, HashSet<[u8; 12]>>,
     pub client_delegations: HashMap<Clientid4, HashSet<[u8; 12]>>,
-    pub metadata: HashMap<ServerObject, SynthMeta>,
+    pub metadata: HashMap<ServerObject, RegisteredSynthMeta>,
 }
 
 #[derive(Debug)]
@@ -265,6 +270,7 @@ pub(super) struct OpenFileState {
     pub owner: bytes::Bytes,
     pub stateid_seq: u32,
     pub active: bool,
+    pub open_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     pub share_access: u32,
     pub share_deny: u32,
 }

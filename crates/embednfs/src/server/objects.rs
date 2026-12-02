@@ -1,11 +1,31 @@
 use embednfs_proto::{NfsFh4, NfsStat4};
+use std::collections::HashMap;
+use tokio::sync::{OwnedSemaphorePermit, RwLock};
 
 use crate::fs::{FileSystem, FsError};
 use crate::internal::{ObjectId, ServerObject};
 
 use super::{NfsResult, NfsServer};
 
+pub(super) type RegisteredHandles<H> = RwLock<HashMap<ObjectId, RegisteredHandle<H>>>;
+
+pub(super) struct RegisteredHandle<H> {
+    handle: H,
+    _permit: OwnedSemaphorePermit,
+}
+
 impl<F: FileSystem> NfsServer<F> {
+    pub(super) fn reserve_backend_object(&self) -> NfsResult<OwnedSemaphorePermit> {
+        self.backend_object_capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| FsError::Delay)
+    }
+
+    pub(super) async fn register_handle(&self, handle: &F::Handle) -> NfsResult<ObjectId> {
+        self.register_handle_with_permit(handle, None).await
+    }
+
     /// Give `handle` an object id, unless it names something retired.
     ///
     /// The fence check happens **while holding the registration write lock**,
@@ -18,7 +38,11 @@ impl<F: FileSystem> NfsServer<F> {
     /// The fast path reads the map without the fence, which is safe because a
     /// hit means the mapping predates any retirement that would have removed
     /// it — retirement drops matching entries under the same lock.
-    pub(super) async fn register_handle(&self, handle: &F::Handle) -> NfsResult<ObjectId> {
+    pub(super) async fn register_handle_with_permit(
+        &self,
+        handle: &F::Handle,
+        permit: Option<OwnedSemaphorePermit>,
+    ) -> NfsResult<ObjectId> {
         if let Some(id) = self.handle_to_object.read().await.get(handle).copied() {
             return Ok(id);
         }
@@ -32,15 +56,22 @@ impl<F: FileSystem> NfsServer<F> {
             return Err(FsError::Stale);
         }
 
+        let permit = match permit {
+            Some(permit) => permit,
+            None => self.reserve_backend_object()?,
+        };
+        let mut object_to_handle = self.object_to_handle.write().await;
         let id = self
             .next_object_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _ = handle_to_object.insert(handle.clone(), id);
-        let _ = self
-            .object_to_handle
-            .write()
-            .await
-            .insert(id, handle.clone());
+        let _ = object_to_handle.insert(
+            id,
+            RegisteredHandle {
+                handle: handle.clone(),
+                _permit: permit,
+            },
+        );
         // Before the id escapes, so the first filehandle minted for it is
         // already the persistent one.
         if let Some(encoded) = self
@@ -67,7 +98,7 @@ impl<F: FileSystem> NfsServer<F> {
             .read()
             .await
             .get(&object_id)
-            .cloned()
+            .map(|entry| entry.handle.clone())
             .ok_or(FsError::BadHandle)
     }
 

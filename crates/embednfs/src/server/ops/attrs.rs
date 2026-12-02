@@ -266,13 +266,9 @@ impl<F: FileSystem> NfsServer<F> {
                 {
                     return NfsResop4::Setattr(e.to_nfsstat4(), Bitmap4::new());
                 }
-                self.state
-                    .apply_setattr(&object, ServerFileType::NamedAttr, &set_attrs)
-                    .await;
+                self.state.apply_setattr(&object, &set_attrs).await;
                 if set_attrs.size.is_some() {
-                    self.state
-                        .touch_data(&object, ServerFileType::NamedAttr)
-                        .await;
+                    self.state.touch_data(&object).await;
                 }
                 NfsStat4::Ok
             }
@@ -280,9 +276,7 @@ impl<F: FileSystem> NfsServer<F> {
                 if set_attrs.size.is_some() {
                     NfsStat4::Isdir
                 } else {
-                    self.state
-                        .apply_setattr(&object, ServerFileType::NamedAttrDir, &set_attrs)
-                        .await;
+                    self.state.apply_setattr(&object, &set_attrs).await;
                     NfsStat4::Ok
                 }
             }

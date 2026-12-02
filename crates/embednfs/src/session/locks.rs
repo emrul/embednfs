@@ -222,6 +222,29 @@ impl StateManager {
             return Err(NfsStat4::Openmode);
         }
 
+        let limits = &self.config.limits;
+        if limits.max_lock_ranges_per_state == 0 {
+            return Err(NfsStat4::LockRange);
+        }
+        if inner.lock_files.len() >= limits.max_lock_states {
+            // A lock owner with no ranges can still reuse its stateid while
+            // its open is live. Reclaim only states on opens that have closed.
+            let super::StateInner {
+                open_files,
+                lock_files,
+                ..
+            } = &mut *inner;
+            lock_files.retain(|_, lock| {
+                lock.active
+                    || open_files
+                        .get(&lock.open_state_other)
+                        .is_some_and(|open| open.active)
+            });
+            if lock_files.len() >= limits.max_lock_states {
+                return Err(NfsStat4::Delay);
+            }
+        }
+
         let seq = self
             .next_stateid
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -272,7 +295,11 @@ impl StateManager {
             offset,
             length,
         };
-        state.ranges = Self::replace_lock_range(&state.ranges, replacement);
+        let next_ranges = Self::replace_lock_range(&state.ranges, replacement);
+        if next_ranges.len() > self.config.limits.max_lock_ranges_per_state {
+            return Err(NfsStat4::LockRange);
+        }
+        state.ranges = next_ranges;
         state.active = true;
         state.stateid_seq += 1;
         Ok(Stateid4 {
@@ -333,6 +360,9 @@ impl StateManager {
             {
                 next_ranges.push(right);
             }
+        }
+        if next_ranges.len() > self.config.limits.max_lock_ranges_per_state {
+            return Err(NfsStat4::LockRange);
         }
         state.ranges = next_ranges;
         state.active = !state.ranges.is_empty();

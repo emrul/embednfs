@@ -1,7 +1,10 @@
-use crate::fs::{SetAttrs, SetTime};
+use tokio::sync::OwnedSemaphorePermit;
+
+use crate::fs::{FsError, FsResult, SetAttrs, SetTime};
 use crate::internal::{ServerFileType, ServerObject};
 
-use super::{StateInner, StateManager, SynthMeta};
+use super::model::RegisteredSynthMeta;
+use super::{StateManager, SynthMeta};
 
 impl StateManager {
     fn now() -> (i64, u32) {
@@ -26,15 +29,44 @@ impl StateManager {
         }
     }
 
-    fn ensure_meta_locked(
+    fn try_reserve_named_attribute(&self) -> FsResult<OwnedSemaphorePermit> {
+        self.named_attribute_capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| FsError::Delay)
+    }
+
+    pub(crate) async fn reserve_named_attribute(
         &self,
-        inner: &mut StateInner,
+        object: &ServerObject,
+    ) -> FsResult<Option<OwnedSemaphorePermit>> {
+        let inner = self.inner.read().await;
+        if self.is_retired(object) {
+            return Err(FsError::Stale);
+        }
+        if inner.metadata.contains_key(object) {
+            return Ok(None);
+        }
+        self.try_reserve_named_attribute().map(Some)
+    }
+
+    pub(crate) async fn ensure_meta(
+        &self,
         object: &ServerObject,
         file_type: ServerFileType,
-    ) -> SynthMeta {
-        if let Some(meta) = inner.metadata.get(object) {
-            return meta.clone();
+        reserved: Option<OwnedSemaphorePermit>,
+    ) -> FsResult<SynthMeta> {
+        let mut inner = self.inner.write().await;
+        if self.is_retired(object) {
+            return Err(FsError::Stale);
         }
+        if let Some(meta) = inner.metadata.get(object) {
+            return Ok(meta.attrs.clone());
+        }
+        let permit = match reserved {
+            Some(permit) => permit,
+            None => self.try_reserve_named_attribute()?,
+        };
 
         let (now_s, now_ns) = Self::now();
         let fileid = match object {
@@ -67,22 +99,22 @@ impl StateManager {
             system: false,
             named_attr_count: None,
         };
-        let _ = inner.metadata.insert(object.clone(), meta.clone());
-        meta
+        let _ = inner.metadata.insert(
+            object.clone(),
+            RegisteredSynthMeta {
+                attrs: meta.clone(),
+                _permit: permit,
+            },
+        );
+        Ok(meta)
     }
 
-    pub(crate) async fn ensure_meta(
-        &self,
-        object: &ServerObject,
-        file_type: ServerFileType,
-    ) -> SynthMeta {
+    pub(crate) async fn touch_data(&self, object: &ServerObject) {
         let mut inner = self.inner.write().await;
-        self.ensure_meta_locked(&mut inner, object, file_type)
-    }
-
-    pub(crate) async fn touch_data(&self, object: &ServerObject, file_type: ServerFileType) {
-        let mut inner = self.inner.write().await;
-        let mut meta = self.ensure_meta_locked(&mut inner, object, file_type);
+        let Some(entry) = inner.metadata.get_mut(object) else {
+            return;
+        };
+        let meta = &mut entry.attrs;
         let (now_s, now_ns) = Self::now();
         meta.mtime_sec = now_s;
         meta.mtime_nsec = now_ns;
@@ -91,7 +123,6 @@ impl StateManager {
         meta.change_id = self
             .next_changeid
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let _ = inner.metadata.insert(object.clone(), meta);
     }
 
     pub(crate) async fn named_attr_count(&self, object: &ServerObject) -> Option<u64> {
@@ -99,43 +130,22 @@ impl StateManager {
         inner
             .metadata
             .get(object)
-            .and_then(|meta| meta.named_attr_count)
+            .and_then(|meta| meta.attrs.named_attr_count)
     }
 
-    pub(crate) async fn set_named_attr_count(
-        &self,
-        object: &ServerObject,
-        file_type: ServerFileType,
-        count: u64,
-    ) {
+    pub(crate) async fn set_named_attr_count(&self, object: &ServerObject, count: u64) {
         let mut inner = self.inner.write().await;
-        let mut meta = self.ensure_meta_locked(&mut inner, object, file_type);
-        meta.named_attr_count = Some(count);
-        let _ = inner.metadata.insert(object.clone(), meta);
+        if let Some(entry) = inner.metadata.get_mut(object) {
+            entry.attrs.named_attr_count = Some(count);
+        }
     }
 
-    pub(crate) async fn touch_metadata(&self, object: &ServerObject, file_type: ServerFileType) {
+    pub(crate) async fn apply_setattr(&self, object: &ServerObject, attrs: &SetAttrs) {
         let mut inner = self.inner.write().await;
-        let mut meta = self.ensure_meta_locked(&mut inner, object, file_type);
-        let (now_s, now_ns) = Self::now();
-        meta.ctime_sec = now_s;
-        meta.ctime_nsec = now_ns;
-        meta.mtime_sec = now_s;
-        meta.mtime_nsec = now_ns;
-        meta.change_id = self
-            .next_changeid
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let _ = inner.metadata.insert(object.clone(), meta);
-    }
-
-    pub(crate) async fn apply_setattr(
-        &self,
-        object: &ServerObject,
-        file_type: ServerFileType,
-        attrs: &SetAttrs,
-    ) {
-        let mut inner = self.inner.write().await;
-        let mut meta = self.ensure_meta_locked(&mut inner, object, file_type);
+        let Some(entry) = inner.metadata.get_mut(object) else {
+            return;
+        };
+        let meta = &mut entry.attrs;
         let (now_s, now_ns) = Self::now();
 
         if let Some(mode) = attrs.mode {
@@ -200,6 +210,5 @@ impl StateManager {
                 .next_changeid
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let _ = inner.metadata.insert(object.clone(), meta);
     }
 }

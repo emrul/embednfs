@@ -8,7 +8,7 @@ use bytes::Bytes;
 use dashmap::{DashMap, DashSet};
 use embednfs_proto::{ServerOwner4, Verifier4};
 use std::collections::HashMap;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
 
 use crate::identity::NfsServerIdentity;
 use crate::internal::ServerObject;
@@ -32,6 +32,34 @@ const MAX_CACHED_RESPONSE: u32 = 6144;
 const SYNTH_FILEID_BASE: u64 = 1u64 << 63;
 pub(crate) const DEFAULT_LEASE_TIME_SECS: u32 = 90;
 
+/// Memory limits for NFS state retained between requests.
+#[derive(Debug, Clone, Copy)]
+pub struct StateLimits {
+    /// Maximum open states, including opens being created.
+    pub max_open_states: usize,
+    /// Maximum lock-owner states.
+    pub max_lock_states: usize,
+    /// Maximum disjoint ranges tracked by one lock state.
+    pub max_lock_ranges_per_state: usize,
+    /// Maximum backend objects registered for the lifetime of the export.
+    /// The root always has a slot.
+    pub max_backend_objects: usize,
+    /// Maximum synthetic named-attribute files and directories.
+    pub max_named_attribute_objects: usize,
+}
+
+impl Default for StateLimits {
+    fn default() -> Self {
+        Self {
+            max_open_states: 16_384,
+            max_lock_states: 8_192,
+            max_lock_ranges_per_state: 256,
+            max_backend_objects: 262_144,
+            max_named_attribute_objects: 65_536,
+        }
+    }
+}
+
 type NowFn = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 #[derive(Clone)]
@@ -40,16 +68,18 @@ struct StateConfig {
     revoked_retention: Duration,
     now: NowFn,
     identity: NfsServerIdentity,
+    limits: StateLimits,
 }
 
 impl StateConfig {
-    fn new(identity: NfsServerIdentity) -> Self {
+    fn new(identity: NfsServerIdentity, limits: StateLimits) -> Self {
         let lease_duration = Duration::from_secs(u64::from(DEFAULT_LEASE_TIME_SECS));
         Self {
             lease_duration,
             revoked_retention: lease_duration,
             now: Arc::new(Self::default_now),
             identity,
+            limits,
         }
     }
 
@@ -64,7 +94,7 @@ impl StateConfig {
 
 impl Default for StateConfig {
     fn default() -> Self {
-        Self::new(NfsServerIdentity::default())
+        Self::new(NfsServerIdentity::default(), StateLimits::default())
     }
 }
 
@@ -112,6 +142,8 @@ fn new_fh_boot_nonce() -> [u8; FH_NONCE_LEN] {
 /// Manages all server-side state.
 pub(crate) struct StateManager {
     inner: Arc<RwLock<StateInner>>,
+    open_capacity: Arc<Semaphore>,
+    named_attribute_capacity: Arc<Semaphore>,
     /// Lock-free file handle mappings (hot path).
     fh_to_object: DashMap<Vec<u8>, ServerObject>,
     object_to_fh: DashMap<ServerObject, Vec<u8>>,
@@ -167,8 +199,8 @@ impl StateManager {
         Self::with_config(StateConfig::default())
     }
 
-    pub(crate) fn with_server_identity(identity: NfsServerIdentity) -> Self {
-        Self::with_config(StateConfig::new(identity))
+    pub(crate) fn with_server_config(identity: NfsServerIdentity, limits: StateLimits) -> Self {
+        Self::with_config(StateConfig::new(identity, limits))
     }
 
     fn with_config(config: StateConfig) -> Self {
@@ -197,6 +229,15 @@ impl StateManager {
                 client_delegations: HashMap::new(),
                 metadata: HashMap::new(),
             })),
+            open_capacity: Arc::new(Semaphore::new(
+                config.limits.max_open_states.min(Semaphore::MAX_PERMITS),
+            )),
+            named_attribute_capacity: Arc::new(Semaphore::new(
+                config
+                    .limits
+                    .max_named_attribute_objects
+                    .min(Semaphore::MAX_PERMITS),
+            )),
             fh_to_object: DashMap::new(),
             object_to_fh: DashMap::new(),
             persistent_fh: DashMap::new(),

@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::fs::*;
 use crate::identity::NfsServerIdentity;
 use crate::internal::{ObjectId, ServerObject};
-use crate::session::StateManager;
+use crate::session::{StateLimits, StateManager};
 
 const RPC_LAST_FRAGMENT: u32 = 0x8000_0000;
 const RPC_FRAG_LEN_MASK: u32 = 0x7fff_ffff;
@@ -34,6 +34,7 @@ mod compound;
 mod compound_limits;
 mod file_attrs;
 mod objects;
+use objects::RegisteredHandles;
 mod ops;
 use cache_domain::ObjectReservations;
 pub use cache_domain::{CacheDomain, CacheMutation, DirectoryMutation, ReadCacheGrant};
@@ -136,9 +137,16 @@ pub struct NfsServerBuilder<F: FileSystem> {
     delegation_config: DelegationConfig,
     server_identity: NfsServerIdentity,
     auth_policy: AuthPolicy,
+    state_limits: StateLimits,
 }
 
 impl<F: FileSystem> NfsServerBuilder<F> {
+    /// Sets the maximum amount of open, lock, and filehandle state.
+    pub fn state_limits(mut self, limits: StateLimits) -> Self {
+        self.state_limits = limits;
+        self
+    }
+
     /// Replaces the uid/gid string mapper used for `owner` attributes.
     pub fn id_mapper<M: IdMapper>(mut self, mapper: M) -> Self {
         self.id_mapper = Arc::new(mapper);
@@ -196,9 +204,17 @@ impl<F: FileSystem> NfsServerBuilder<F> {
     pub fn build(self) -> NfsServer<F> {
         let mut server = NfsServer {
             fs: self.fs,
-            state: Arc::new(StateManager::with_server_identity(self.server_identity)),
+            state: Arc::new(StateManager::with_server_config(
+                self.server_identity,
+                self.state_limits,
+            )),
             handle_to_object: Arc::new(RwLock::new(HashMap::new())),
             object_to_handle: Arc::new(RwLock::new(HashMap::new())),
+            backend_object_capacity: Arc::new(Semaphore::new(
+                self.state_limits
+                    .max_backend_objects
+                    .clamp(1, Semaphore::MAX_PERMITS),
+            )),
             reservations: Arc::new(ObjectReservations::new()),
             cache_observer: None,
             next_object_id: AtomicU64::new(1),
@@ -251,7 +267,8 @@ pub struct NfsServer<F: FileSystem> {
     fs: Arc<F>,
     state: Arc<StateManager>,
     handle_to_object: Arc<RwLock<HashMap<F::Handle, ObjectId>>>,
-    object_to_handle: Arc<RwLock<HashMap<ObjectId, F::Handle>>>,
+    object_to_handle: Arc<RegisteredHandles<F::Handle>>,
+    backend_object_capacity: Arc<Semaphore>,
     reservations: Arc<ObjectReservations<F::Handle>>,
     cache_observer: Option<Arc<dyn cache_domain::DirectoryRecall<F::Handle>>>,
     next_object_id: AtomicU64,
@@ -277,7 +294,7 @@ where
 {
     state: Arc<StateManager>,
     handle_to_object: Arc<RwLock<HashMap<H, ObjectId>>>,
-    object_to_handle: Arc<RwLock<HashMap<ObjectId, H>>>,
+    object_to_handle: Arc<RegisteredHandles<H>>,
     reservations: Arc<ObjectReservations<H>>,
     cache_domain: Option<Arc<CacheDomain<H>>>,
     retired: Arc<RwLock<retirement::RetirementFences<H>>>,
@@ -317,6 +334,7 @@ impl<F: FileSystem> NfsServer<F> {
             delegation_config: DelegationConfig::default(),
             server_identity: NfsServerIdentity::default(),
             auth_policy: AuthPolicy::default(),
+            state_limits: StateLimits::default(),
         }
     }
 
@@ -348,6 +366,7 @@ impl<F: FileSystem> NfsServer<F> {
     /// Serve on an already-bound TCP listener. Returns the local address.
     pub async fn serve(self, listener: TcpListener) -> std::io::Result<()> {
         let local_addr = listener.local_addr()?;
+        let _ = self.root_object().await.map_err(std::io::Error::other)?;
         info!("NFSv4.1 server listening on {local_addr}");
 
         let server = Arc::new(self);
@@ -571,54 +590,24 @@ impl<F: FileSystem> NfsServer<F> {
         self.fs.write(ctx, &handle, offset, data, requested).await
     }
 
-    async fn create_file(
+    async fn create_object(
         &self,
         ctx: &RequestContext,
         dir_id: ObjectId,
         name: &str,
+        kind: CreateKind,
         attrs: SetAttrs,
     ) -> NfsResult<CreateResult<ObjectId>> {
         let handle = self.resolve_backend_handle(dir_id).await?;
+        let permit = self.reserve_backend_object()?;
         let created = self
             .fs
-            .create(
-                ctx,
-                &handle,
-                name,
-                CreateRequest {
-                    kind: CreateKind::File,
-                    attrs,
-                },
-            )
+            .create(ctx, &handle, name, CreateRequest { kind, attrs })
             .await?;
         Ok(CreateResult {
-            handle: self.register_handle(&created.handle).await?,
-            attrs: created.attrs,
-        })
-    }
-
-    async fn create_dir(
-        &self,
-        ctx: &RequestContext,
-        dir_id: ObjectId,
-        name: &str,
-        attrs: SetAttrs,
-    ) -> NfsResult<CreateResult<ObjectId>> {
-        let handle = self.resolve_backend_handle(dir_id).await?;
-        let created = self
-            .fs
-            .create(
-                ctx,
-                &handle,
-                name,
-                CreateRequest {
-                    kind: CreateKind::Directory,
-                    attrs,
-                },
-            )
-            .await?;
-        Ok(CreateResult {
-            handle: self.register_handle(&created.handle).await?,
+            handle: self
+                .register_handle_with_permit(&created.handle, Some(permit))
+                .await?,
             attrs: created.attrs,
         })
     }
@@ -668,8 +657,16 @@ impl<F: FileSystem> NfsServer<F> {
             // A retired child is omitted rather than failing the whole page:
             // the retirement removed it from the export, and a readdir of a
             // still-live parent should keep working.
-            let Ok(object_id) = self.register_handle(&entry.handle).await else {
-                continue;
+            let object_id = match self.register_handle(&entry.handle).await {
+                Ok(id) => id,
+                Err(FsError::Stale) => continue,
+                Err(FsError::Delay) if !entries.is_empty() => {
+                    return Ok(DirPage {
+                        entries,
+                        eof: false,
+                    });
+                }
+                Err(e) => return Err(e),
             };
             entries.push(DirEntry {
                 name: entry.name,

@@ -4,6 +4,7 @@ use embednfs_proto::{
     OPEN4_SHARE_ACCESS_WRITE, OPEN4_SHARE_DENY_BOTH, OPEN4_SHARE_DENY_NONE, OPEN4_SHARE_DENY_READ,
     OPEN4_SHARE_DENY_WRITE, StateOwner4, Stateid4,
 };
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::internal::ServerObject;
 
@@ -20,6 +21,30 @@ pub(crate) struct CloseOutcome {
 }
 
 impl StateManager {
+    pub(crate) async fn reserve_open_state(&self) -> Result<OwnedSemaphorePermit, NfsStat4> {
+        self.reap_expired_clients().await;
+        self.try_reserve_open_state()
+    }
+
+    fn try_reserve_open_state(&self) -> Result<OwnedSemaphorePermit, NfsStat4> {
+        self.open_capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| NfsStat4::Delay)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn create_open_state(
+        &self,
+        object: ServerObject,
+        owner: &StateOwner4,
+        share_access: u32,
+        share_deny: u32,
+    ) -> Result<Stateid4, NfsStat4> {
+        self.open_state(object, owner, share_access, share_deny, None)
+            .await
+    }
+
     pub(crate) async fn has_conflicting_share_deny(
         &self,
         object: &ServerObject,
@@ -46,12 +71,13 @@ impl StateManager {
     /// while a writer is open must not be handed a fresh read-only stateid,
     /// or the client sends its WRITEs on that stateid and loops on
     /// `NFS4ERR_OPENMODE` forever.
-    pub(crate) async fn create_open_state(
+    pub(crate) async fn open_state(
         &self,
         object: ServerObject,
         owner: &StateOwner4,
         share_access: u32,
         share_deny: u32,
+        reserved: Option<OwnedSemaphorePermit>,
     ) -> Result<Stateid4, NfsStat4> {
         let clientid = owner.clientid;
         // The retired check lives **inside** the write guard below, not here:
@@ -125,6 +151,14 @@ impl StateManager {
             });
         }
 
+        let permit = match reserved {
+            Some(permit) => permit,
+            None => self.try_reserve_open_state()?,
+        };
+        if inner.open_files.len() >= self.config.limits.max_open_states {
+            // Keep closed stateids for FREE_STATEID until space is needed.
+            inner.open_files.retain(|_, state| state.active);
+        }
         let seq = self
             .next_stateid
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -140,6 +174,7 @@ impl StateManager {
                 owner: Bytes::copy_from_slice(&owner.owner),
                 stateid_seq: 1,
                 active: true,
+                open_permit: Some(permit),
                 share_access,
                 share_deny,
             },
@@ -221,6 +256,7 @@ impl StateManager {
                 .get_mut(&stateid.other)
                 .ok_or(NfsStat4::BadStateid)?;
             state.active = false;
+            let _ = state.open_permit.take();
             state.stateid_seq = stored_seq.wrapping_add(1);
             state.stateid_seq
         };

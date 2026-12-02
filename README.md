@@ -245,6 +245,17 @@ The builder's `.id_mapper(...)` controls how numeric AUTH_SYS uids/gids are
 rendered as NFSv4 `owner`/`owner_group` strings; the default `NumericIdMapper`
 renders the numeric ids directly, which is what the localhost use case wants.
 
+## NFS state limits
+
+`NfsServer::builder(fs).state_limits(...)` sets the bounds on retained NFS state.
+The defaults allow 16,384 open states, 8,192 lock states, 256 ranges per lock
+state, 262,144 backend objects (including the root), and 65,536 synthetic
+named-attribute objects. Open capacity becomes available on close, lease expiry,
+or object retirement. Existing handles remain usable when the object registries
+are full. Registering more objects requires capacity. Use
+`NfsServerControl::retire_handles` when withdrawing backend handles to release
+their registry entries and any associated named-attribute state.
+
 ## Filesystem API
 
 The filesystem API is handle-based and models the exported filesystem rather than the raw backing store. Weak backends such as exFAT- or S3-style adapters are expected to provide stable handles, exported attrs, and any overlay metadata they need behind the trait.

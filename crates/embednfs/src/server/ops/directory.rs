@@ -58,7 +58,13 @@ impl<F: FileSystem> NfsServer<F> {
                 return NfsResop4::Create(NfsStat4::Badtype, None, Bitmap4::new());
             }
             Createtype4::Dir => match self
-                .create_dir(request_ctx, dir_id, &args.objname, set_attrs.clone())
+                .create_object(
+                    request_ctx,
+                    dir_id,
+                    &args.objname,
+                    crate::fs::CreateKind::Directory,
+                    set_attrs,
+                )
                 .await
             {
                 Ok(created) => (ServerObject::Fs(created.handle), ServerFileType::Directory),
@@ -73,6 +79,10 @@ impl<F: FileSystem> NfsServer<F> {
                     Ok(handle) => handle,
                     Err(e) => return NfsResop4::Create(e.to_nfsstat4(), None, Bitmap4::new()),
                 };
+                let permit = match self.reserve_backend_object() {
+                    Ok(permit) => permit,
+                    Err(e) => return NfsResop4::Create(e.to_nfsstat4(), None, Bitmap4::new()),
+                };
                 match symlinks
                     .create_symlink(
                         request_ctx,
@@ -83,7 +93,10 @@ impl<F: FileSystem> NfsServer<F> {
                     )
                     .await
                 {
-                    Ok(created) => match self.register_handle(&created.handle).await {
+                    Ok(created) => match self
+                        .register_handle_with_permit(&created.handle, Some(permit))
+                        .await
+                    {
                         Ok(object_id) => (ServerObject::Fs(object_id), ServerFileType::Symlink),
                         Err(e) => {
                             return NfsResop4::Create(e.to_nfsstat4(), None, Bitmap4::new());
@@ -224,10 +237,16 @@ impl<F: FileSystem> NfsServer<F> {
                     .get_xattr(request_ctx, &parent_handle, &args.objname)
                     .await
                 {
-                    Ok(_) => Ok(ServerObject::NamedAttrFile {
-                        parent,
-                        name: args.objname.clone(),
-                    }),
+                    Ok(_) => {
+                        let child = ServerObject::NamedAttrFile {
+                            parent,
+                            name: args.objname.clone(),
+                        };
+                        self.state
+                            .ensure_meta(&child, ServerFileType::NamedAttr, None)
+                            .await
+                            .map(|_| child)
+                    }
                     Err(e) => Err(e),
                 }
             }
@@ -376,7 +395,7 @@ impl<F: FileSystem> NfsServer<F> {
         }
 
         let with_attrs = args.attr_request.0.iter().any(|word| *word != 0);
-        let backend_max_entries = (args.maxcount / 128).max(1);
+        let backend_max_entries = (args.maxcount / 128).clamp(1, 4096);
         let (entries, backend_eof) = match object.clone() {
             ServerObject::Fs(dir_id) => match self
                 .readdir(
@@ -421,12 +440,14 @@ impl<F: FileSystem> NfsServer<F> {
                 let start = if args.cookie == 0 {
                     0
                 } else {
-                    args.cookie.saturating_sub(2) as usize
+                    usize::try_from(args.cookie.saturating_sub(2)).unwrap_or(usize::MAX)
                 };
+                let eof = names.len().saturating_sub(start) <= backend_max_entries as usize;
                 (
                     names
                         .into_iter()
                         .skip(start)
+                        .take(backend_max_entries as usize)
                         .map(|name| {
                             let object = ServerObject::NamedAttrFile {
                                 parent,
@@ -440,7 +461,7 @@ impl<F: FileSystem> NfsServer<F> {
                             (name, object, base_cookie + idx as u64, attrs)
                         })
                         .collect::<Vec<_>>(),
-                    true,
+                    eof,
                 )
             }
             ServerObject::NamedAttrFile { .. } => {
@@ -473,6 +494,8 @@ impl<F: FileSystem> NfsServer<F> {
                 Some(attrs) => self.attr_from_backend(attrs),
                 None => match self.build_attr(request_ctx, object).await {
                     Ok(attr) => attr,
+                    Err(FsError::Delay) if !result_entries.is_empty() => break,
+                    Err(FsError::Delay) => return NfsResop4::Readdir(NfsStat4::Delay, None),
                     Err(e) => {
                         trace!("readdir: skipping entry {name:?}: {e:?}");
                         continue;
@@ -605,9 +628,7 @@ impl<F: FileSystem> NfsServer<F> {
                         if let Err(e) = self.refresh_xattr_summary(request_ctx, parent).await {
                             warn!("xattr summary refresh failed: {e:?}");
                         }
-                        self.state
-                            .touch_metadata(&dir_object, ServerFileType::NamedAttrDir)
-                            .await;
+                        self.state.touch_data(&dir_object).await;
                         self.parent_change_after_xattr_mutation(request_ctx, parent)
                             .await;
                         NfsStat4::Ok
@@ -725,10 +746,13 @@ impl<F: FileSystem> NfsServer<F> {
             ServerObject::Fs(id) => ServerObject::NamedAttrDir(id),
             _ => return NfsResop4::OpenAttr(NfsStat4::Inval),
         };
-        let _ = self
+        if let Err(e) = self
             .state
-            .ensure_meta(&attrdir, ServerFileType::NamedAttrDir)
-            .await;
+            .ensure_meta(&attrdir, ServerFileType::NamedAttrDir, None)
+            .await
+        {
+            return NfsResop4::OpenAttr(e.to_nfsstat4());
+        }
         let Some(fh) = self.state.object_to_fh(&attrdir) else {
             return NfsResop4::OpenAttr(NfsStat4::Stale);
         };

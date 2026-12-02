@@ -338,6 +338,7 @@ impl<F: FileSystem> NfsServer<F> {
 
         let mut created = false;
         let mut created_before_change = None;
+        let mut reserved_open = None;
         let object = match (&container, &args.claim) {
             (ServerObject::Fs(dir_id), OpenClaim4::Null(name)) => {
                 if let Err(status) = self.validate_component_name(name) {
@@ -379,6 +380,10 @@ impl<F: FileSystem> NfsServer<F> {
                                 }
                                 Createhow4::Exclusive(_) => Default::default(),
                             };
+                            reserved_open = match self.state.reserve_open_state().await {
+                                Ok(permit) => Some(permit),
+                                Err(status) => return NfsResop4::Open(status, None),
+                            };
                             let _reservation = match self
                                 .reserve_directory_excluding(&container, sequence_clientid)
                                 .await
@@ -387,7 +392,13 @@ impl<F: FileSystem> NfsServer<F> {
                                 Err(status) => return NfsResop4::Open(status, None),
                             };
                             match self
-                                .create_file(request_ctx, *dir_id, name, set_attrs)
+                                .create_object(
+                                    request_ctx,
+                                    *dir_id,
+                                    name,
+                                    crate::fs::CreateKind::File,
+                                    set_attrs,
+                                )
                                 .await
                             {
                                 Ok(created_file) => {
@@ -463,6 +474,10 @@ impl<F: FileSystem> NfsServer<F> {
                                     Ok(size) => size,
                                     Err(e) => return NfsResop4::Open(e.to_nfsstat4(), None),
                                 };
+                            reserved_open = match self.state.reserve_open_state().await {
+                                Ok(permit) => Some(permit),
+                                Err(status) => return NfsResop4::Open(status, None),
+                            };
                             let _reservation = match self
                                 .reserve_directory_excluding(&container, sequence_clientid)
                                 .await
@@ -470,6 +485,11 @@ impl<F: FileSystem> NfsServer<F> {
                                 Ok(guard) => guard,
                                 Err(status) => return NfsResop4::Open(status, None),
                             };
+                            let attr_permit =
+                                match self.state.reserve_named_attribute(&object).await {
+                                    Ok(permit) => permit,
+                                    Err(e) => return NfsResop4::Open(e.to_nfsstat4(), None),
+                                };
                             if let Err(e) = named
                                 .set_xattr(
                                     request_ctx,
@@ -482,15 +502,18 @@ impl<F: FileSystem> NfsServer<F> {
                             {
                                 return NfsResop4::Open(e.to_nfsstat4(), None);
                             }
+                            if let Err(e) = self
+                                .state
+                                .ensure_meta(&object, ServerFileType::NamedAttr, attr_permit)
+                                .await
+                            {
+                                return NfsResop4::Open(e.to_nfsstat4(), None);
+                            }
                             if let Err(e) = self.refresh_xattr_summary(request_ctx, *parent).await {
                                 warn!("xattr summary refresh failed: {e:?}");
                             }
-                            self.state
-                                .apply_setattr(&object, ServerFileType::NamedAttr, &set_attrs)
-                                .await;
-                            self.state
-                                .touch_metadata(&container, ServerFileType::NamedAttrDir)
-                                .await;
+                            self.state.apply_setattr(&object, &set_attrs).await;
+                            self.state.touch_data(&container).await;
                             self.parent_change_after_xattr_mutation(request_ctx, *parent)
                                 .await;
                             object
@@ -548,13 +571,17 @@ impl<F: FileSystem> NfsServer<F> {
             }
         }
 
+        let Some(open_fh) = self.state.object_to_fh(&object) else {
+            return NfsResop4::Open(NfsStat4::Stale, None);
+        };
         let stateid = match self
             .state
-            .create_open_state(
+            .open_state(
                 object.clone(),
                 &args.owner,
                 args.share_access,
                 args.share_deny,
+                reserved_open,
             )
             .await
         {
@@ -562,9 +589,6 @@ impl<F: FileSystem> NfsServer<F> {
             Err(status) => return NfsResop4::Open(status, None),
         };
 
-        let Some(open_fh) = self.state.object_to_fh(&object) else {
-            return NfsResop4::Open(NfsStat4::Stale, None);
-        };
         *current_fh = Some(open_fh);
 
         let cinfo = if created {
@@ -797,20 +821,18 @@ impl<F: FileSystem> NfsServer<F> {
             Err(status) => return NfsResop4::Write(status, None),
         };
 
-        let file_type = match &object {
+        match &object {
             ServerObject::Fs(id) => match self.getattr(request_ctx, *id).await {
                 Ok(attrs) => {
-                    let file_type = ServerFileType::from_attrs(&attrs);
-                    if file_type == ServerFileType::Directory {
+                    if ServerFileType::from_attrs(&attrs) == ServerFileType::Directory {
                         return NfsResop4::Write(NfsStat4::Isdir, None);
                     }
-                    file_type
                 }
                 Err(e) => return NfsResop4::Write(e.to_nfsstat4(), None),
             },
-            ServerObject::NamedAttrFile { .. } => ServerFileType::NamedAttr,
+            ServerObject::NamedAttrFile { .. } => {}
             ServerObject::NamedAttrDir(_) => return NfsResop4::Write(NfsStat4::Isdir, None),
-        };
+        }
 
         // Gate the data write on FileSystem::access for the same reason as READ:
         // a WRITE via an anonymous/bypass special stateid bypasses the OPEN gate,
@@ -851,7 +873,7 @@ impl<F: FileSystem> NfsServer<F> {
                     return NfsResop4::Write(NfsStat4::Serverfault, None);
                 }
                 if !matches!(object, ServerObject::Fs(_)) {
-                    self.state.touch_data(&object, file_type).await;
+                    self.state.touch_data(&object).await;
                 }
                 NfsResop4::Write(
                     NfsStat4::Ok,

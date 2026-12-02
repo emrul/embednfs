@@ -121,21 +121,19 @@ impl<F: FileSystem> NfsServer<F> {
                 if self.named_attrs().is_none() {
                     return Err(FsError::Unsupported);
                 }
+                let meta = self
+                    .state
+                    .ensure_meta(object, ServerFileType::NamedAttrDir, None)
+                    .await?;
                 let count = match self.state.named_attr_count(object).await {
                     Some(count) => count,
                     None => {
                         let count = self.xattr_count(ctx, *parent).await?;
-                        self.state
-                            .set_named_attr_count(object, ServerFileType::NamedAttrDir, count)
-                            .await;
+                        self.state.set_named_attr_count(object, count).await;
                         count
                     }
                 };
                 let parent_attrs = self.getattr(ctx, *parent).await?;
-                let meta = self
-                    .state
-                    .ensure_meta(object, ServerFileType::NamedAttrDir)
-                    .await;
                 Ok(Self::attr_from_meta(
                     meta,
                     ServerFileType::NamedAttrDir,
@@ -151,8 +149,8 @@ impl<F: FileSystem> NfsServer<F> {
                 let value = named.get_xattr(ctx, &parent_handle, name).await?;
                 let meta = self
                     .state
-                    .ensure_meta(object, ServerFileType::NamedAttr)
-                    .await;
+                    .ensure_meta(object, ServerFileType::NamedAttr, None)
+                    .await?;
                 Ok(Self::attr_from_meta(
                     meta,
                     ServerFileType::NamedAttr,
@@ -284,11 +282,7 @@ impl<F: FileSystem> NfsServer<F> {
     ) -> NfsResult<u64> {
         let count = self.xattr_count(ctx, parent).await?;
         self.state
-            .set_named_attr_count(
-                &ServerObject::NamedAttrDir(parent),
-                ServerFileType::NamedAttrDir,
-                count,
-            )
+            .set_named_attr_count(&ServerObject::NamedAttrDir(parent), count)
             .await;
         Ok(count)
     }
