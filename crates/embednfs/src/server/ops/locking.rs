@@ -34,13 +34,12 @@ impl<F: FileSystem> NfsServer<F> {
             return NfsResop4::Lock(status, None, None);
         }
 
-        let clientid = match sequence_clientid {
-            Some(clientid) => clientid,
-            None => return NfsResop4::Lock(NfsStat4::BadStateid, None, None),
-        };
-
         match &args.locker {
             Locker4::NewLockOwner(new_owner) => {
+                // NFSv4.1 binds the owner to SEQUENCE. NFSv4.0 checks the
+                // clientid supplied by the lock owner against the open state.
+                let mut owner = new_owner.lock_owner.clone();
+                owner.clientid = sequence_clientid.unwrap_or(owner.clientid);
                 let open_stateid = match self.state.normalize_stateid(
                     &new_owner.open_stateid,
                     current_stateid,
@@ -55,7 +54,7 @@ impl<F: FileSystem> NfsServer<F> {
                 match self
                     .state
                     .resolve_stateid(
-                        Some(clientid),
+                        Some(owner.clientid),
                         &open_stateid,
                         None,
                         CurrentStateidMode::ZeroSeqid,
@@ -70,7 +69,7 @@ impl<F: FileSystem> NfsServer<F> {
                     .state
                     .find_lock_conflict(
                         &object,
-                        &new_owner.lock_owner,
+                        &owner,
                         args.locktype,
                         args.offset,
                         args.length,
@@ -84,7 +83,7 @@ impl<F: FileSystem> NfsServer<F> {
                     .state
                     .create_lock_state(
                         &open_stateid,
-                        &new_owner.lock_owner,
+                        &owner,
                         object,
                         args.locktype,
                         args.offset,
@@ -111,7 +110,7 @@ impl<F: FileSystem> NfsServer<F> {
                 let (_lock_object, owner) = match self
                     .state
                     .resolve_stateid(
-                        Some(clientid),
+                        sequence_clientid,
                         &lock_stateid,
                         None,
                         CurrentStateidMode::ZeroSeqid,
@@ -155,6 +154,7 @@ impl<F: FileSystem> NfsServer<F> {
         request_ctx: &RequestContext,
         args: &LocktArgs4,
         current_fh: &Option<NfsFh4>,
+        sequence_clientid: Option<Clientid4>,
     ) -> NfsResop4 {
         let (_, object) = match self.resolve_object(current_fh).await {
             Ok(resolved) => resolved,
@@ -173,11 +173,13 @@ impl<F: FileSystem> NfsServer<F> {
         if let Err(status) = self.state.validate_lock_bounds(args.offset, args.length) {
             return NfsResop4::Lockt(status, None);
         }
+        let mut owner = args.owner.clone();
+        owner.clientid = sequence_clientid.unwrap_or(owner.clientid);
         match self
             .state
             .find_lock_conflict(
                 &object,
-                &args.owner,
+                &owner,
                 args.locktype,
                 args.offset,
                 args.length,
@@ -201,10 +203,6 @@ impl<F: FileSystem> NfsServer<F> {
             Ok(resolved) => resolved,
             Err(status) => return NfsResop4::Locku(status, None),
         };
-        let clientid = match sequence_clientid {
-            Some(clientid) => clientid,
-            None => return NfsResop4::Locku(NfsStat4::BadStateid, None),
-        };
         let stateid = match self.state.normalize_stateid(
             &args.lock_stateid,
             current_stateid,
@@ -219,7 +217,7 @@ impl<F: FileSystem> NfsServer<F> {
         match self
             .state
             .resolve_stateid(
-                Some(clientid),
+                sequence_clientid,
                 &stateid,
                 None,
                 CurrentStateidMode::ZeroSeqid,

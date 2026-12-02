@@ -19,6 +19,87 @@ const WRITE_LT: u32 = 2;
 
 // ===== LOCK (pynfs LOCK) =====
 
+/// NFSv4.0 clients acquire, extend, and release byte-range locks without a session.
+/// Origin: macOS kernel interoperability regression found during the mounted file smoke test.
+/// RFC: RFC 7530 §§16.10 and 16.12.
+#[tokio::test]
+async fn test_legacy_lock_and_unlock() {
+    use bytes::Bytes;
+    use tokio::net::TcpStream;
+
+    async fn legacy_call(stream: &mut TcpStream, xid: u32, ops: &[&[u8]]) -> Bytes {
+        let mut reply = send_rpc(
+            stream,
+            xid,
+            1,
+            &encode_compound_minor("legacy-lock", 0, ops),
+        )
+        .await;
+        parse_rpc_reply(&mut reply);
+        assert_eq!(parse_compound_header(&mut reply).0, NfsStat4::Ok as u32);
+        reply
+    }
+
+    let mut stream = connect(start_server().await).await;
+    let register = encode_setclientid(&[1; 8], b"legacy-lock-client");
+    let mut reply = legacy_call(&mut stream, 1, &[&register]).await;
+    assert_eq!(parse_op_header(&mut reply), (OP_SETCLIENTID, 0));
+    let (clientid, verifier) = parse_setclientid_res(&mut reply);
+    let confirm_client = encode_setclientid_confirm(clientid, &verifier);
+    let _ = legacy_call(&mut stream, 2, &[&confirm_client]).await;
+
+    let open = encode_open_create_with_clientid(
+        "file",
+        clientid,
+        OPEN4_SHARE_ACCESS_BOTH,
+        OPEN4_SHARE_DENY_NONE,
+    );
+    let mut reply = legacy_call(
+        &mut stream,
+        3,
+        &[&encode_putrootfh(), &open, &encode_getfh()],
+    )
+    .await;
+    let _ = parse_op_header(&mut reply);
+    let _ = parse_op_header(&mut reply);
+    let open = skip_open_res(&mut reply);
+    let _ = parse_op_header(&mut reply);
+    let putfh = encode_putfh(&parse_getfh(&mut reply));
+    let confirm_open = encode_open_confirm_stateid(&open);
+    let mut reply = legacy_call(&mut stream, 4, &[&putfh, &confirm_open]).await;
+    let _ = parse_op_header(&mut reply);
+    assert_eq!(parse_op_header(&mut reply), (OP_OPEN_CONFIRM, 0));
+    let open = parse_stateid(&mut reply);
+
+    let wrong_owner = encode_lock_new(WRITE_LT, false, 0, 10, &open, b"owner", clientid + 1);
+    let mut reply = send_rpc(
+        &mut stream,
+        5,
+        1,
+        &encode_compound_minor("wrong-owner", 0, &[&putfh, &wrong_owner]),
+    )
+    .await;
+    parse_rpc_reply(&mut reply);
+    assert_eq!(
+        parse_compound_header(&mut reply).0,
+        NfsStat4::BadStateid as u32
+    );
+
+    let lock = encode_lock_new(WRITE_LT, false, 0, 10, &open, b"owner", clientid);
+    let mut reply = legacy_call(&mut stream, 6, &[&putfh, &lock]).await;
+    let _ = parse_op_header(&mut reply);
+    assert_eq!(parse_op_header(&mut reply), (OP_LOCK, 0));
+    let lock = parse_lock_res(&mut reply);
+    let extend = encode_lock_existing(WRITE_LT, false, 10, 10, &lock);
+    let mut reply = legacy_call(&mut stream, 7, &[&putfh, &extend]).await;
+    let _ = parse_op_header(&mut reply);
+    assert_eq!(parse_op_header(&mut reply), (OP_LOCK, 0));
+    let lock = parse_lock_res(&mut reply);
+
+    let unlock = encode_locku(WRITE_LT, &lock, 0, 20);
+    let _ = legacy_call(&mut stream, 8, &[&putfh, &unlock, &encode_close(&open)]).await;
+}
+
 /// Acquire a write lock on a newly opened file.
 /// Origin: derived from `pynfs/nfs4.0/servertests/st_lock.py` (CODE `LOCK1`).
 /// RFC: RFC 8881 §18.10.3.

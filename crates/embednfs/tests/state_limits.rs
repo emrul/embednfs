@@ -190,7 +190,7 @@ async fn lock_limits_preserve_state_on_rejection() {
         })
         .build();
     let mut stream = connect(start_server_instance(server).await).await;
-    let (session, client) = setup_session_full(&mut stream).await;
+    let session = setup_session(&mut stream).await;
     let mut resp = request(
         &mut stream,
         &session,
@@ -208,13 +208,13 @@ async fn lock_limits_preserve_state_on_rejection() {
     let open = skip_open_res(&mut resp);
     let _ = parse_op_header(&mut resp);
     let putfh = encode_putfh(&parse_getfh(&mut resp));
-    let new_lock = encode_lock_new(2, false, 0, 100, &open, b"first", client);
+    let new_lock = encode_lock_new(2, false, 0, 100, &open, b"first", 0);
     let mut resp = request(&mut stream, &session, 2, &[&putfh, &new_lock], NfsStat4::Ok).await;
     let _ = parse_op_header(&mut resp);
     let _ = parse_op_header(&mut resp);
     let lock = parse_lock_res(&mut resp);
 
-    let other_owner = encode_lock_new(2, false, 200, 100, &open, b"second", client);
+    let other_owner = encode_lock_new(2, false, 200, 100, &open, b"second", 0);
     let _ = request(
         &mut stream,
         &session,

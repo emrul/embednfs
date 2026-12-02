@@ -512,6 +512,11 @@ impl<F: FileSystem> NfsServer<F> {
                     NfsResop4::ReleaseLockowner(NfsStat4::Ok)
                 }
             }
+            NfsArgop4::Lock(_) | NfsArgop4::Lockt(_) | NfsArgop4::Locku(_)
+                if state.minorversion != 0 && sequence_clientid.is_none() =>
+            {
+                error_res_for_op(op, NfsStat4::BadStateid)
+            }
             NfsArgop4::Lock(args) => {
                 self.op_lock(
                     request_ctx,
@@ -522,7 +527,10 @@ impl<F: FileSystem> NfsServer<F> {
                 )
                 .await
             }
-            NfsArgop4::Lockt(args) => self.op_lockt(request_ctx, args, &state.current_fh).await,
+            NfsArgop4::Lockt(args) => {
+                self.op_lockt(request_ctx, args, &state.current_fh, sequence_clientid)
+                    .await
+            }
             NfsArgop4::Locku(args) => {
                 self.op_locku(
                     args,
