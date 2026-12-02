@@ -103,19 +103,36 @@ pub fn encode_create_session_with_callback_flags(
     cb_program: u32,
     flags: u32,
 ) -> Vec<u8> {
+    encode_create_session_channels(
+        clientid,
+        seq,
+        cb_program,
+        flags,
+        &ChannelAttrs4 {
+            maxrequestsize: 1_048_576,
+            maxresponsesize: 1_048_576,
+            maxresponsesize_cached: 8192,
+            maxoperations: 16,
+            maxrequests: 8,
+            ..ChannelAttrs4::default()
+        },
+    )
+}
+
+pub fn encode_create_session_channels(
+    clientid: u64,
+    seq: u32,
+    cb_program: u32,
+    flags: u32,
+    fore_channel: &ChannelAttrs4,
+) -> Vec<u8> {
     let mut buf = BytesMut::new();
     OP_CREATE_SESSION.encode(&mut buf);
     clientid.encode(&mut buf);
     seq.encode(&mut buf);
     flags.encode(&mut buf);
 
-    0u32.encode(&mut buf);
-    1_048_576u32.encode(&mut buf);
-    1_048_576u32.encode(&mut buf);
-    8192u32.encode(&mut buf);
-    16u32.encode(&mut buf);
-    8u32.encode(&mut buf);
-    0u32.encode(&mut buf);
+    fore_channel.encode(&mut buf);
 
     0u32.encode(&mut buf);
     4096u32.encode(&mut buf);

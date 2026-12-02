@@ -1,3 +1,4 @@
+use bytes::Bytes;
 use embednfs_proto::{
     NfsStat4, OPEN4_SHARE_ACCESS_BOTH, OPEN4_SHARE_ACCESS_READ, OPEN4_SHARE_ACCESS_WANT_DELEG_MASK,
     OPEN4_SHARE_ACCESS_WRITE, OPEN4_SHARE_DENY_BOTH, OPEN4_SHARE_DENY_NONE, OPEN4_SHARE_DENY_READ,
@@ -136,7 +137,7 @@ impl StateManager {
             OpenFileState {
                 object,
                 clientid,
-                owner: owner.owner.clone(),
+                owner: Bytes::copy_from_slice(&owner.owner),
                 stateid_seq: 1,
                 active: true,
                 share_access,

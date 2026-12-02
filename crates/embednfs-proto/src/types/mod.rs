@@ -13,6 +13,7 @@ pub use operations::*;
 pub use session::*;
 
 mod codec;
+mod decode_compound;
 
 #[cfg(test)]
 mod tests {
@@ -360,6 +361,10 @@ mod tests {
         NfsStat4::Ok.encode(&mut buf);
 
         let mut bytes = buf.freeze();
+        assert!(matches!(
+            CbCompound4Res::decode_with_max_operations(&mut bytes.clone(), 1),
+            Err(crate::xdr::XdrError::Overflow)
+        ));
         let decoded = CbCompound4Res::decode(&mut bytes).unwrap();
         assert_eq!(decoded.status, NfsStat4::Ok);
         assert_eq!(decoded.tag, "recall");

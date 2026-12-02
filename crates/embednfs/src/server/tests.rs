@@ -1,4 +1,6 @@
 use super::*;
+use bytes::BytesMut;
+use embednfs_proto::xdr::XdrEncode;
 
 fn sample_entry(name: &str, fileid: u64) -> Entry4 {
     let mut bitmap = Bitmap4::new();

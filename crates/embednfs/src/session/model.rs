@@ -161,6 +161,7 @@ pub(super) enum ClientLeaseState {
 
 pub(super) struct SessionState {
     pub clientid: Clientid4,
+    pub fore_channel: embednfs_proto::ChannelAttrs4,
     pub slots: Vec<SlotState>,
     pub fore_connections: HashSet<u64>,
     pub back_connections: HashSet<u64>,
@@ -202,28 +203,56 @@ pub(crate) struct DirectoryDelegationRecall {
 
 #[derive(Clone)]
 pub(super) struct CachedReplay {
-    pub fingerprint: Vec<u8>,
-    pub response: Vec<u8>,
+    pub fingerprint: [u8; 32],
+    pub reply: SequenceReply,
 }
 
 #[derive(Clone)]
 pub(super) struct SlotState {
     pub sequence_id: Sequenceid4,
-    pub in_progress: Option<Vec<u8>>,
+    pub in_progress: Option<[u8; 32]>,
     pub cached_reply: Option<CachedReplay>,
 }
 
 pub(crate) struct SequenceCacheToken {
     pub sessionid: Sessionid4,
     pub slotid: Slotid4,
-    pub fingerprint: Vec<u8>,
+    pub fingerprint: [u8; 32],
+    pub reply_limits: ReplyLimits,
+    pub max_cached: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ReplyLimits {
+    pub max_response: usize,
+    pub max_cached: Option<usize>,
+}
+
+impl ReplyLimits {
+    pub(crate) fn check(self, size: usize) -> Result<(), embednfs_proto::NfsStat4> {
+        use embednfs_proto::NfsStat4;
+
+        if size > self.max_response {
+            Err(NfsStat4::RepTooBig)
+        } else if self.max_cached.is_some_and(|max| size > max) {
+            Err(NfsStat4::RepTooBigToCache)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 pub(crate) enum SequenceReplay {
     Execute(SequenceRes4, SequenceCacheToken),
-    Replay(Vec<u8>),
+    Replay(SequenceReply),
     StatusOnly(SequenceRes4),
     Error(embednfs_proto::NfsStat4),
+}
+
+#[derive(Clone)]
+pub(crate) enum SequenceReply {
+    Encoded(bytes::Bytes),
+    Uncached(SequenceRes4, embednfs_proto::NfsStat4),
 }
 
 #[derive(Debug)]

@@ -1,4 +1,4 @@
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 /// NFSv4.1 server - COMPOUND procedure handling.
 ///
 /// This is the core of the NFS server. It receives COMPOUND requests,
@@ -9,11 +9,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
 use tracing::{debug, info};
 
-use embednfs_proto::xdr::*;
+use embednfs_proto::xdr::{XdrDecode, xdr_pad};
 use embednfs_proto::*;
+use sha2::{Digest, Sha256};
 
 use crate::fs::*;
 use crate::identity::NfsServerIdentity;
@@ -30,6 +31,7 @@ type NfsResult<T> = FsResult<T>;
 mod backchannel;
 mod cache_domain;
 mod compound;
+mod compound_limits;
 mod file_attrs;
 mod objects;
 mod ops;
@@ -205,6 +207,7 @@ impl<F: FileSystem> NfsServerBuilder<F> {
             delegation_config: self.delegation_config,
             auth_policy: self.auth_policy,
             backchannels: Arc::new(backchannel::BackchannelManager::default()),
+            active_requests: Arc::new(Semaphore::new(transport::MAX_SERVER_REQUESTS)),
         };
         if let Some(domain) = server.fs.cache_domain() {
             server.reservations = domain.table.clone();
@@ -259,6 +262,7 @@ pub struct NfsServer<F: FileSystem> {
     delegation_config: DelegationConfig,
     auth_policy: AuthPolicy,
     backchannels: Arc<backchannel::BackchannelManager>,
+    active_requests: Arc<Semaphore>,
 }
 
 /// Cloneable control handle for a running [`NfsServer`].
@@ -347,13 +351,19 @@ impl<F: FileSystem> NfsServer<F> {
         info!("NFSv4.1 server listening on {local_addr}");
 
         let server = Arc::new(self);
+        let connections = Arc::new(Semaphore::new(transport::MAX_SERVER_CONNECTIONS));
 
         loop {
             let (stream, peer) = listener.accept().await?;
+            let Ok(connection) = connections.clone().try_acquire_owned() else {
+                debug!("RPC connection limit reached for {peer}");
+                continue;
+            };
             stream.set_nodelay(true)?;
             debug!("New connection from {peer}");
             let server = server.clone();
             std::mem::drop(tokio::spawn(async move {
+                let _connection = connection;
                 if let Err(e) = server.handle_connection(stream).await {
                     debug!("Connection error from {peer}: {e}");
                 }
@@ -788,16 +798,21 @@ fn hex_bytes(data: &[u8]) -> String {
     out
 }
 
-fn replay_fingerprint(cred: &OpaqueAuth, payload: &Bytes) -> Vec<u8> {
-    let mut out = BytesMut::with_capacity(8 + cred.body.len() + payload.len());
-    cred.flavor.encode(&mut out);
-    encode_opaque(&mut out, &cred.body);
-    out.extend_from_slice(payload);
-    out.to_vec()
+fn replay_fingerprint(cred: &OpaqueAuth, payload: &Bytes) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(cred.flavor.to_be_bytes());
+    digest.update((cred.body.len() as u64).to_be_bytes());
+    digest.update(&cred.body);
+    digest.update(payload);
+    digest.finalize().into()
 }
 
 fn xdr_bitmap4_len(bitmap: &Bitmap4) -> usize {
-    4 + (bitmap.0.len() * 4)
+    4 + 4 * bitmap
+        .0
+        .iter()
+        .rposition(|&word| word != 0)
+        .map_or(0, |last| last + 1)
 }
 
 fn xdr_fattr4_len(fattr: &Fattr4) -> usize {

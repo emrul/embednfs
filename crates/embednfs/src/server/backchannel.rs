@@ -8,6 +8,8 @@ use tokio::sync::{mpsc, oneshot};
 use embednfs_proto::xdr::*;
 use embednfs_proto::*;
 
+use super::transport::OutboundRecord;
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CallbackError {
     #[error("no callback-capable connection")]
@@ -32,22 +34,34 @@ pub(crate) struct CallbackRequest {
 
 #[derive(Default)]
 pub(crate) struct BackchannelManager {
-    connections: DashMap<u64, mpsc::UnboundedSender<Bytes>>,
+    connections: DashMap<u64, mpsc::Sender<OutboundRecord>>,
     waiters: DashMap<(u64, u32), oneshot::Sender<Bytes>>,
     next_xid: AtomicU32,
+}
+
+struct CallbackWaiter<'a> {
+    manager: &'a BackchannelManager,
+    key: (u64, u32),
+}
+
+impl Drop for CallbackWaiter<'_> {
+    fn drop(&mut self) {
+        let _ = self.manager.waiters.remove(&self.key);
+    }
 }
 
 impl BackchannelManager {
     pub(crate) fn register_connection(
         &self,
         connection_id: u64,
-        sender: mpsc::UnboundedSender<Bytes>,
+        sender: mpsc::Sender<OutboundRecord>,
     ) {
         let _ = self.connections.insert(connection_id, sender);
     }
 
     pub(crate) fn unregister_connection(&self, connection_id: u64) {
         let _ = self.connections.remove(&connection_id);
+        self.waiters.retain(|(id, _), _| *id != connection_id);
     }
 
     pub(crate) fn has_connection(&self, connection_id: u64) -> bool {
@@ -99,33 +113,38 @@ impl BackchannelManager {
         request.args.encode(&mut payload);
 
         let (reply_tx, reply_rx) = oneshot::channel();
-        let _ = self.waiters.insert((request.connection_id, xid), reply_tx);
-
-        if sender.send(payload.freeze()).is_err() {
-            let _ = self.waiters.remove(&(request.connection_id, xid));
-            return Err(CallbackError::SendFailed);
-        }
-
-        let reply = match tokio::time::timeout(request.timeout, reply_rx).await {
-            Ok(Ok(reply)) => reply,
-            Ok(Err(_)) => return Err(CallbackError::SendFailed),
-            Err(_) => {
-                let _ = self.waiters.remove(&(request.connection_id, xid));
-                return Err(CallbackError::Timeout);
-            }
+        let key = (request.connection_id, xid);
+        let _ = self.waiters.insert(key, reply_tx);
+        let _waiter = CallbackWaiter { manager: self, key };
+        let exchange = async {
+            sender
+                .send(OutboundRecord {
+                    bytes: payload.freeze(),
+                    permits: None,
+                })
+                .await
+                .map_err(|_| CallbackError::SendFailed)?;
+            reply_rx.await.map_err(|_| CallbackError::SendFailed)
         };
+        let reply = tokio::time::timeout(request.timeout, exchange)
+            .await
+            .map_err(|_| CallbackError::Timeout)??;
 
-        decode_callback_reply(reply)
+        decode_callback_reply(reply, request.args.argarray.len())
     }
 }
 
-fn decode_callback_reply(reply: Bytes) -> Result<CbCompound4Res, CallbackError> {
+fn decode_callback_reply(
+    reply: Bytes,
+    max_operations: usize,
+) -> Result<CbCompound4Res, CallbackError> {
     let mut src = reply;
     let header = RpcAcceptedReply::decode(&mut src).map_err(CallbackError::BadReply)?;
     if header.accept_stat != AcceptStat::Success {
         return Err(CallbackError::RpcRejected(header.accept_stat));
     }
-    CbCompound4Res::decode(&mut src).map_err(CallbackError::BadReply)
+    CbCompound4Res::decode_with_max_operations(&mut src, max_operations)
+        .map_err(CallbackError::BadReply)
 }
 
 #[cfg(test)]
@@ -137,7 +156,7 @@ mod tests {
     #[tokio::test]
     async fn test_send_callback_routes_reply_by_xid() {
         let manager = Arc::new(BackchannelManager::default());
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(1);
         manager.register_connection(7, tx);
 
         let sessionid = [0x44; 16];
@@ -174,7 +193,7 @@ mod tests {
 
         let reply_manager = manager.clone();
         let peer = tokio::spawn(async move {
-            let mut call = rx.recv().await.expect("callback request");
+            let mut call = rx.recv().await.expect("callback request").bytes;
             let xid = u32::decode(&mut call).unwrap();
             assert_eq!(MsgType::decode(&mut call).unwrap(), MsgType::Call);
             assert_eq!(u32::decode(&mut call).unwrap(), RPC_VERSION);

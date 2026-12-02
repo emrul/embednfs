@@ -6,6 +6,7 @@ use crate::fs::{FileSystem, RequestContext};
 use crate::session::{CurrentStateidMode, NormalizedStateid};
 
 use super::NfsServer;
+use super::compound_limits::{ReplyBudget, error_result_size};
 
 #[derive(Default)]
 struct CompoundExecutionState {
@@ -25,6 +26,7 @@ impl<F: FileSystem> NfsServer<F> {
         mut prepared_sequence: Option<NfsResop4>,
         request_ctx: &RequestContext,
         connection_id: u64,
+        mut reply_budget: Option<ReplyBudget>,
     ) -> Compound4Res {
         let op_names: Vec<&'static str> = args.argarray.iter().map(argop_name).collect();
         debug!(
@@ -100,7 +102,8 @@ impl<F: FileSystem> NfsServer<F> {
         let mut resarray = Vec::with_capacity(total_ops);
         let mut overall_status = NfsStat4::Ok;
 
-        for (idx, op) in args.argarray.into_iter().enumerate() {
+        let mut operations = args.argarray.into_iter().enumerate().peekable();
+        while let Some((idx, op)) = operations.next() {
             if idx > 0 {
                 if matches!(&op, NfsArgop4::Sequence(_)) {
                     let res = NfsResop4::Sequence(NfsStat4::SequencePos, None);
@@ -137,6 +140,16 @@ impl<F: FileSystem> NfsServer<F> {
                 }
             }
 
+            let next_error = operations
+                .peek()
+                .map_or(0, |(_, next)| error_result_size(next));
+            if let Some(budget) = &reply_budget
+                && let Err(status) = budget.check_operation(&op, next_error)
+            {
+                resarray.push(error_res_for_op(&op, status));
+                overall_status = status;
+                break;
+            }
             let res = match (&op, prepared_sequence.take()) {
                 (NfsArgop4::Sequence(_), Some(res)) if idx == 0 => res,
                 _ => {
@@ -164,6 +177,20 @@ impl<F: FileSystem> NfsServer<F> {
                 }
             };
             let status = res_status(&res);
+            if let Some(budget) = &mut reply_budget
+                && let Err(status) = budget.accept_result(
+                    &res,
+                    if status == NfsStat4::Ok {
+                        next_error
+                    } else {
+                        0
+                    },
+                )
+            {
+                resarray.push(error_res_for_op(&op, status));
+                overall_status = status;
+                break;
+            }
             trace!("  result: op={}, status={:?}", resop_name(&res), status);
             if status != NfsStat4::Ok {
                 debug!("  op failed: status={:?}", status);
@@ -463,8 +490,10 @@ impl<F: FileSystem> NfsServer<F> {
                 if state.minorversion != 0 {
                     NfsResop4::SetClientId(NfsStat4::Notsupp, None)
                 } else {
-                    let res = self.state.set_client_id(args).await;
-                    NfsResop4::SetClientId(NfsStat4::Ok, Some(res))
+                    match self.state.set_client_id(args).await {
+                        Ok(res) => NfsResop4::SetClientId(NfsStat4::Ok, Some(res)),
+                        Err(status) => NfsResop4::SetClientId(status, None),
+                    }
                 }
             }
             NfsArgop4::SetClientIdConfirm(args) => {
@@ -664,7 +693,7 @@ fn allows_compound_without_sequence(op: &NfsArgop4) -> bool {
     )
 }
 
-fn error_res_for_op(op: &NfsArgop4, status: NfsStat4) -> NfsResop4 {
+pub(super) fn error_res_for_op(op: &NfsArgop4, status: NfsStat4) -> NfsResop4 {
     match op {
         NfsArgop4::Access(_) => NfsResop4::Access(status, 0, 0),
         NfsArgop4::Close(_) => NfsResop4::Close(status, Stateid4::default()),
@@ -798,7 +827,7 @@ fn argop_name(op: &NfsArgop4) -> &'static str {
     }
 }
 
-fn res_status(res: &NfsResop4) -> NfsStat4 {
+pub(super) fn res_status(res: &NfsResop4) -> NfsStat4 {
     match res {
         NfsResop4::Access(s, _, _) => *s,
         NfsResop4::Close(s, _) => *s,

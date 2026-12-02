@@ -1,27 +1,59 @@
+use std::sync::Arc;
+
 use bytes::{Bytes, BytesMut};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
-use tracing::{trace, warn};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tracing::{debug, trace, warn};
 
 use embednfs_proto::xdr::*;
 use embednfs_proto::*;
 
 use crate::fs::FileSystem;
-use crate::session::SequenceReplay;
+use crate::session::{SequenceReplay, SequenceReply};
 
-use super::compound::{sequence_error_compound, sequence_only_compound};
+use super::compound::{
+    error_res_for_op, res_status, sequence_error_compound, sequence_only_compound,
+};
+use super::compound_limits::{
+    ReplyBudget, SEQUENCE_RESULT_SIZE, error_result_size, reply_header_size,
+};
 use super::{
     CONN_BUF_SIZE, Compound4Res, MAX_FRAGMENT_SIZE, NfsServer, RPC_FRAG_LEN_MASK,
     RPC_LAST_FRAGMENT, hex_bytes, replay_fingerprint,
 };
 
+pub(super) const MAX_SERVER_REQUESTS: usize = 256;
+pub(super) const MAX_SERVER_CONNECTIONS: usize = 256;
+const MAX_CONNECTION_REQUESTS: usize = 64;
+const OUTBOUND_CAPACITY: usize = MAX_CONNECTION_REQUESTS + 1;
+
+pub(super) struct OutboundRecord {
+    pub(super) bytes: Bytes,
+    // Keep the request admitted until the reply is written or discarded.
+    pub(super) permits: Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
+}
+
 #[expect(
     clippy::indexing_slicing,
     reason = "body_start is captured from the pre-encode length and response only grows afterward"
 )]
-fn replay_cache_body(response: &BytesMut, body_start: usize) -> Vec<u8> {
-    response[body_start..].to_vec()
+fn replay_cache_entry(
+    response: &BytesMut,
+    body_start: usize,
+    result: &Compound4Res,
+    max_cached: usize,
+) -> SequenceReply {
+    if response.len() > max_cached
+        && let Some(NfsResop4::Sequence(NfsStat4::Ok, Some(sequence))) = result.resarray.first()
+    {
+        let status = match result.resarray.get(1).map(res_status) {
+            Some(status @ (NfsStat4::OpIllegal | NfsStat4::BadXdr | NfsStat4::Notsupp)) => status,
+            _ => NfsStat4::RetryUncachedRep,
+        };
+        return SequenceReply::Uncached(*sequence, status);
+    }
+    SequenceReply::Encoded(Bytes::copy_from_slice(&response[body_start..]))
 }
 
 impl<F: FileSystem> NfsServer<F> {
@@ -35,10 +67,11 @@ impl<F: FileSystem> NfsServer<F> {
     ) -> std::io::Result<()> {
         let connection_id = self.state.alloc_connection_id();
         let (mut reader, writer) = stream.into_split();
-        let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
+        let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_CAPACITY);
         self.backchannels
             .register_connection(connection_id, outbound_tx.clone());
         let writer_task = tokio::spawn(async move { write_records(writer, outbound_rx).await });
+        let connection_requests = Arc::new(Semaphore::new(MAX_CONNECTION_REQUESTS));
 
         let mut read_result = Ok(());
         loop {
@@ -103,21 +136,42 @@ impl<F: FileSystem> NfsServer<F> {
                 continue;
             }
 
+            // Never wait for a call permit on the reader: admitted calls may be
+            // waiting for a callback reply that arrives over this same connection.
+            let permits = match (
+                connection_requests.clone().try_acquire_owned(),
+                self.active_requests.clone().try_acquire_owned(),
+            ) {
+                (Ok(connection), Ok(server)) => (connection, server),
+                _ => {
+                    debug!("RPC request limit reached on connection {connection_id}");
+                    writer_task.abort();
+                    break;
+                }
+            };
             let server = self.clone();
             let response_tx = outbound_tx.clone();
             std::mem::drop(tokio::spawn(async move {
                 let Some(response) = server.process_rpc_message(record, connection_id).await else {
                     return;
                 };
-                let _ = response_tx.send(response);
+                let _ = response_tx
+                    .send(OutboundRecord {
+                        bytes: response,
+                        permits: Some(permits),
+                    })
+                    .await;
             }));
         }
 
         self.backchannels.unregister_connection(connection_id);
         self.state.remove_connection(connection_id).await;
         drop(outbound_tx);
-        if let Err(e) = writer_task.await {
-            warn!("writer task failed for connection {connection_id}: {e}");
+        match writer_task.await {
+            Ok(Ok(())) => {}
+            Err(e) if e.is_cancelled() => {}
+            Ok(Err(e)) => warn!("writer failed for connection {connection_id}: {e}"),
+            Err(e) => warn!("writer task failed for connection {connection_id}: {e}"),
         }
         read_result
     }
@@ -128,6 +182,7 @@ impl<F: FileSystem> NfsServer<F> {
         connection_id: u64,
     ) -> Option<Bytes> {
         trace!("RPC request bytes={} hex={}", data.len(), hex_bytes(&data));
+        let request_size = data.len();
         let mut src = data;
 
         let call = match RpcCallHeader::decode(&mut src) {
@@ -168,10 +223,13 @@ impl<F: FileSystem> NfsServer<F> {
 
         match call.proc_num {
             1 => {
+                encode_rpc_reply_accepted(&mut response, call.xid);
                 let compound_payload = src.clone();
                 match Compound4Args::decode(&mut src) {
                     Ok(args) => {
                         let request_ctx = Self::request_context(&call.cred);
+                        let rpc_header_size = response.len();
+                        let header_size = reply_header_size(rpc_header_size, &args.tag);
                         let mut replay_token = None;
                         let prepared_sequence = if matches!(args.minorversion, 1 | 2) {
                             match args.argarray.first() {
@@ -180,7 +238,16 @@ impl<F: FileSystem> NfsServer<F> {
                                         replay_fingerprint(&call.cred, &compound_payload);
                                     match self
                                         .state
-                                        .prepare_sequence(seq_args, &fingerprint, connection_id)
+                                        .prepare_sequence(
+                                            seq_args,
+                                            fingerprint,
+                                            connection_id,
+                                            args.argarray.len(),
+                                            request_size,
+                                            header_size
+                                                + SEQUENCE_RESULT_SIZE
+                                                + args.argarray.get(1).map_or(0, error_result_size),
+                                        )
                                         .await
                                     {
                                         SequenceReplay::Execute(res, token) => {
@@ -188,19 +255,31 @@ impl<F: FileSystem> NfsServer<F> {
                                             Some(NfsResop4::Sequence(NfsStat4::Ok, Some(res)))
                                         }
                                         SequenceReplay::Replay(cached) => {
-                                            encode_rpc_reply_accepted(&mut response, call.xid);
-                                            response.extend_from_slice(&cached);
+                                            match cached {
+                                                SequenceReply::Encoded(body) => {
+                                                    response.extend_from_slice(&body)
+                                                }
+                                                SequenceReply::Uncached(sequence, status) => {
+                                                    let mut result =
+                                                        sequence_only_compound(&args.tag, sequence);
+                                                    if let Some(next) = args.argarray.get(1) {
+                                                        result.status = status;
+                                                        result
+                                                            .resarray
+                                                            .push(error_res_for_op(next, status));
+                                                    }
+                                                    result.encode(&mut response);
+                                                }
+                                            }
                                             return Some(response.freeze());
                                         }
                                         SequenceReplay::StatusOnly(res) => {
                                             let result = sequence_only_compound(&args.tag, res);
-                                            encode_rpc_reply_accepted(&mut response, call.xid);
                                             result.encode(&mut response);
                                             return Some(response.freeze());
                                         }
                                         SequenceReplay::Error(status) => {
                                             let result = sequence_error_compound(&args.tag, status);
-                                            encode_rpc_reply_accepted(&mut response, call.xid);
                                             result.encode(&mut response);
                                             return Some(response.freeze());
                                         }
@@ -212,22 +291,34 @@ impl<F: FileSystem> NfsServer<F> {
                             None
                         };
 
+                        let budget = replay_token
+                            .as_ref()
+                            .map(|token| ReplyBudget::new(token.reply_limits, header_size));
                         let result = self
-                            .handle_compound(args, prepared_sequence, &request_ctx, connection_id)
+                            .handle_compound(
+                                args,
+                                prepared_sequence,
+                                &request_ctx,
+                                connection_id,
+                                budget,
+                            )
                             .await;
-                        encode_rpc_reply_accepted(&mut response, call.xid);
                         let body_start = response.len();
                         result.encode(&mut response);
                         if let Some(token) = replay_token {
-                            let body = replay_cache_body(&response, body_start);
-                            if let Err(status) = self.state.finish_sequence(token, body).await {
+                            let cached = replay_cache_entry(
+                                &response,
+                                body_start,
+                                &result,
+                                token.max_cached,
+                            );
+                            if let Err(status) = self.state.finish_sequence(token, cached).await {
                                 warn!("Failed to finalize replay cache entry: {status:?}");
                             }
                         }
                     }
                     Err(e) => {
                         warn!("Failed to decode COMPOUND: {e}");
-                        encode_rpc_reply_accepted(&mut response, call.xid);
                         Compound4Res {
                             status: NfsStat4::BadXdr,
                             tag: String::new(),
@@ -263,10 +354,14 @@ fn rpc_message_type(record: &Bytes) -> Option<MsgType> {
 )]
 async fn write_records(
     writer: tokio::net::tcp::OwnedWriteHalf,
-    mut outbound_rx: mpsc::UnboundedReceiver<Bytes>,
+    mut outbound_rx: mpsc::Receiver<OutboundRecord>,
 ) -> std::io::Result<()> {
     let mut writer = BufWriter::with_capacity(CONN_BUF_SIZE, writer);
-    while let Some(mut response) = outbound_rx.recv().await {
+    while let Some(OutboundRecord {
+        bytes: mut response,
+        permits: _permits,
+    }) = outbound_rx.recv().await
+    {
         while !response.is_empty() {
             let frag_len = response.len().min(MAX_FRAGMENT_SIZE);
             let last_fragment = frag_len == response.len();

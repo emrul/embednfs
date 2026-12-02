@@ -157,16 +157,31 @@ impl XdrEncode for CbCompound4Args {
 /// A `CB_COMPOUND` response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CbCompound4Res {
+    /// Status of the final operation executed by the client.
     pub status: NfsStat4,
+    /// Tag echoed from the callback request.
     pub tag: String,
+    /// Results in request order, ending at the first failed operation.
     pub resarray: Vec<NfsCbResop4>,
 }
 
 impl XdrDecode for CbCompound4Res {
     fn decode(src: &mut Bytes) -> XdrResult<Self> {
+        Self::decode_with_max_operations(src, usize::MAX)
+    }
+}
+
+impl CbCompound4Res {
+    /// Decodes a reply with no more results than the callback requested.
+    ///
+    /// Returns [`XdrError::Overflow`] when the result count exceeds the limit.
+    pub fn decode_with_max_operations(src: &mut Bytes, max_operations: usize) -> XdrResult<Self> {
         let status = NfsStat4::decode(src)?;
         let tag = String::decode(src)?;
         let len = u32::decode(src)? as usize;
+        if len > max_operations {
+            return Err(XdrError::Overflow);
+        }
         // Each result starts with an operation number and a status.
         if len > src.len() / 8 {
             return Err(XdrError::Underflow);

@@ -2,7 +2,8 @@ use embednfs_proto::{NfsStat4, SequenceArgs4, SequenceRes4};
 
 use super::StateManager;
 use super::model::{
-    CachedReplay, ClientLeaseState, SequenceCacheToken, SequenceReplay, SessionState,
+    CachedReplay, ClientLeaseState, ReplyLimits, SequenceCacheToken, SequenceReplay, SequenceReply,
+    SessionState,
 };
 
 impl StateManager {
@@ -31,21 +32,38 @@ impl StateManager {
     pub(crate) async fn prepare_sequence(
         &self,
         args: &SequenceArgs4,
-        fingerprint: &[u8],
+        fingerprint: [u8; 32],
         connection_id: u64,
+        operation_count: usize,
+        request_size: usize,
+        minimum_reply_size: usize,
     ) -> SequenceReplay {
         let mut inner = self.inner.write().await;
         let now = self.config.now();
         self.reap_expired_clients_locked(&mut inner, now);
 
-        let (clientid, slot_count) = match inner.sessions.get(&args.sessionid) {
-            Some(session) => (session.clientid, session.slots.len()),
-            None => return SequenceReplay::Error(NfsStat4::BadSession),
+        let Some(session) = inner.sessions.get(&args.sessionid) else {
+            return SequenceReplay::Error(NfsStat4::BadSession);
         };
+        let clientid = session.clientid;
 
         let slot_idx = args.slotid as usize;
-        if slot_idx >= slot_count {
+        if slot_idx >= session.slots.len() {
             return SequenceReplay::Error(NfsStat4::BadSlot);
+        }
+        if operation_count > session.fore_channel.maxoperations as usize {
+            return SequenceReplay::Error(NfsStat4::TooManyOps);
+        }
+        if request_size > session.fore_channel.maxrequestsize as usize {
+            return SequenceReplay::Error(NfsStat4::ReqTooBig);
+        }
+        let max_cached = session.fore_channel.maxresponsesize_cached as usize;
+        let reply_limits = ReplyLimits {
+            max_response: session.fore_channel.maxresponsesize as usize,
+            max_cached: args.cachethis.then_some(max_cached),
+        };
+        if let Err(status) = reply_limits.check(minimum_reply_size) {
+            return SequenceReplay::Error(status);
         }
         let Some(client) = inner.clients.get(&clientid) else {
             return SequenceReplay::Error(NfsStat4::BadSession);
@@ -72,8 +90,11 @@ impl StateManager {
             let retry_seq = slot.sequence_id.wrapping_sub(1);
 
             if args.sequenceid == slot.sequence_id {
+                if slot.in_progress.is_some() {
+                    return SequenceReplay::Error(NfsStat4::SeqMisordered);
+                }
                 slot.sequence_id = slot.sequence_id.wrapping_add(1);
-                slot.in_progress = Some(fingerprint.to_vec());
+                slot.in_progress = Some(fingerprint);
                 slot.cached_reply = None;
                 let res = Self::sequence_res(session, args, status_flags);
                 SequenceReplay::Execute(
@@ -81,20 +102,22 @@ impl StateManager {
                     SequenceCacheToken {
                         sessionid: args.sessionid,
                         slotid: args.slotid,
-                        fingerprint: fingerprint.to_vec(),
+                        fingerprint,
+                        reply_limits,
+                        max_cached,
                     },
                 )
             } else if args.sequenceid != retry_seq {
                 SequenceReplay::Error(NfsStat4::SeqMisordered)
             } else if let Some(in_progress) = &slot.in_progress {
-                if in_progress == fingerprint {
+                if *in_progress == fingerprint {
                     SequenceReplay::Error(NfsStat4::Delay)
                 } else {
                     SequenceReplay::Error(NfsStat4::SeqFalseRetry)
                 }
             } else if let Some(cached) = &slot.cached_reply {
                 if cached.fingerprint == fingerprint {
-                    SequenceReplay::Replay(cached.response.clone())
+                    SequenceReplay::Replay(cached.reply.clone())
                 } else {
                     SequenceReplay::Error(NfsStat4::SeqFalseRetry)
                 }
@@ -121,7 +144,7 @@ impl StateManager {
     pub(crate) async fn finish_sequence(
         &self,
         token: SequenceCacheToken,
-        response: Vec<u8>,
+        reply: SequenceReply,
     ) -> Result<(), NfsStat4> {
         let mut inner = self.inner.write().await;
 
@@ -131,11 +154,14 @@ impl StateManager {
             .ok_or(NfsStat4::BadSession)?;
         let slot_idx = token.slotid as usize;
         let slot = session.slots.get_mut(slot_idx).ok_or(NfsStat4::BadSlot)?;
+        if slot.in_progress != Some(token.fingerprint) {
+            return Err(NfsStat4::SeqMisordered);
+        }
 
         slot.in_progress = None;
         slot.cached_reply = Some(CachedReplay {
             fingerprint: token.fingerprint,
-            response,
+            reply,
         });
         Ok(())
     }

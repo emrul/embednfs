@@ -300,7 +300,7 @@ async fn test_free_stateid_requires_revoked_delegation() {
         NfsStat4::LocksHeld
     );
 
-    state.revoke_delegation_state(&stateid).await.unwrap();
+    state.revoke_recallable_delegation(&stateid).await.unwrap();
     assert_eq!(
         state.test_stateids(&[stateid], None).await,
         vec![NfsStat4::DelegRevoked]
@@ -591,7 +591,7 @@ async fn test_prepare_sequence_returns_expired_all_state_revoked_for_revoked_ses
     clock.advance(Duration::from_secs(2));
 
     let replay = state
-        .prepare_sequence(&sequence_args(session.sessionid, 1), b"expired", 1)
+        .prepare_sequence(&sequence_args(session.sessionid, 1), [0; 32], 1, 1, 0, 0)
         .await;
     match replay {
         super::model::SequenceReplay::StatusOnly(res) => {
@@ -619,7 +619,7 @@ async fn test_revoked_clients_are_dropped_after_retention() {
 
     clock.advance(Duration::from_secs(2));
     let _ = state
-        .prepare_sequence(&sequence_args(session.sessionid, 1), b"expired", 1)
+        .prepare_sequence(&sequence_args(session.sessionid, 1), [0; 32], 1, 1, 0, 0)
         .await;
 
     clock.advance(Duration::from_secs(2));

@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use embednfs_proto::xdr::XdrEncode;
 use embednfs_proto::{
     AuthFlavor, BindConnToSessionArgs4, BindConnToSessionRes4, CDFC4_BACK, CDFC4_BACK_OR_BOTH,
     CDFC4_FORE, CDFC4_FORE_OR_BOTH, CDFS4_BACK, CDFS4_BOTH, CDFS4_FORE,
-    CREATE_SESSION4_FLAG_CONN_BACK_CHAN, CallbackSecParms4, ChannelAttrs4, Clientid4,
+    CREATE_SESSION4_FLAG_CONN_BACK_CHAN, CallbackSecParms4, ChannelAttrs4, ClientOwner4, Clientid4,
     CreateSessionArgs4, CreateSessionRes4, EXCHGID4_FLAG_CONFIRMED_R, EXCHGID4_FLAG_USE_NON_PNFS,
     ExchangeIdArgs4, ExchangeIdRes4, NfsImplId4, NfsStat4, NfsTime4, OpaqueAuth, OpenClaim4,
     SEQ4_STATUS_EXPIRED_ALL_STATE_REVOKED, Sessionid4, SetClientIdArgs4, SetClientIdConfirmArgs4,
@@ -19,6 +19,10 @@ use super::model::{
     StateInner,
 };
 use super::{MAX_CACHED_RESPONSE, MAX_FORE_CHAN_SLOTS, MAX_REQUEST_SIZE, StateManager};
+
+const MAX_CLIENTS: usize = 1024;
+const MAX_SESSIONS: usize = 512;
+const MAX_SESSIONS_PER_CLIENT: usize = 8;
 
 impl StateManager {
     /// Handle EXCHANGE_ID.
@@ -79,12 +83,15 @@ impl StateManager {
                 let _ = Self::drop_client_state(&mut inner, stale_clientid);
             }
 
+            if inner.clients.len() >= MAX_CLIENTS {
+                return Err(NfsStat4::Delay);
+            }
             let id = self.next_clientid.fetch_add(1, Ordering::Relaxed);
             let _ = inner.clients.insert(
                 id,
                 ClientState {
                     clientid: id,
-                    owner: args.clientowner.clone(),
+                    owner: copy_client_owner(&args.clientowner),
                     confirmed: false,
                     reclaim_complete_global: false,
                     sequence_id: 1,
@@ -132,6 +139,16 @@ impl StateManager {
         let now = self.config.now();
         self.reap_expired_clients_locked(&mut inner, now);
 
+        let sessions = inner.sessions.values();
+        if sessions.len() >= MAX_SESSIONS
+            || sessions
+                .filter(|session| session.clientid == args.clientid)
+                .count()
+                >= MAX_SESSIONS_PER_CLIENT
+        {
+            return Err(NfsStat4::Nospc);
+        }
+
         let (replaced_clientid, client_sequence_id) = {
             let client = inner
                 .clients
@@ -178,6 +195,7 @@ impl StateManager {
             maxresponsesize_cached: args
                 .fore_chan_attrs
                 .maxresponsesize_cached
+                .min(args.fore_chan_attrs.maxresponsesize)
                 .min(MAX_CACHED_RESPONSE),
             maxoperations: args.fore_chan_attrs.maxoperations.min(MAX_FORE_CHAN_SLOTS),
             maxrequests: max_slots as u32,
@@ -218,6 +236,7 @@ impl StateManager {
             sessionid,
             SessionState {
                 clientid: args.clientid,
+                fore_channel: fore_chan.clone(),
                 slots,
                 fore_connections: HashSet::from([connection_id]),
                 back_connections,
@@ -465,7 +484,10 @@ impl StateManager {
     /// Handle NFSv4.0 SETCLIENTID (RFC 7530 §16.33). Inserts an unconfirmed
     /// client lease and returns the clientid plus a server-chosen confirm
     /// verifier the client must echo back in SETCLIENTID_CONFIRM.
-    pub(crate) async fn set_client_id(&self, args: &SetClientIdArgs4) -> SetClientIdRes4 {
+    pub(crate) async fn set_client_id(
+        &self,
+        args: &SetClientIdArgs4,
+    ) -> Result<SetClientIdRes4, NfsStat4> {
         let mut inner = self.inner.write().await;
         let now = self.config.now();
         self.reap_expired_clients_locked(&mut inner, now);
@@ -492,6 +514,9 @@ impl StateManager {
         for id in stale {
             let _ = Self::drop_client_state(&mut inner, id);
         }
+        if existing.is_none() && inner.clients.len() >= MAX_CLIENTS {
+            return Err(NfsStat4::Delay);
+        }
 
         let clientid =
             existing.unwrap_or_else(|| self.next_clientid.fetch_add(1, Ordering::Relaxed));
@@ -509,7 +534,7 @@ impl StateManager {
                 clientid,
                 ClientState {
                     clientid,
-                    owner: args.client.clone(),
+                    owner: copy_client_owner(&args.client),
                     confirmed: false,
                     reclaim_complete_global: false,
                     sequence_id: 1,
@@ -523,10 +548,10 @@ impl StateManager {
             );
         }
 
-        SetClientIdRes4 {
+        Ok(SetClientIdRes4 {
             clientid,
             setclientid_confirm: confirm_verifier,
-        }
+        })
     }
 
     /// Handle NFSv4.0 SETCLIENTID_CONFIRM (RFC 7530 §16.34). Validates the
@@ -640,6 +665,14 @@ fn bind_connection_direction(
             Ok(CDFS4_BOTH)
         }
         _ => Err(NfsStat4::Inval),
+    }
+}
+
+fn copy_client_owner(owner: &ClientOwner4) -> ClientOwner4 {
+    // A decoded owner ID can share backing storage with the whole RPC record.
+    ClientOwner4 {
+        verifier: owner.verifier,
+        ownerid: Bytes::copy_from_slice(&owner.ownerid),
     }
 }
 

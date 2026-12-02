@@ -71,8 +71,8 @@ impl Default for StateConfig {
 pub use invalidate::InvalidationCounts;
 use model::StateInner;
 pub(crate) use model::{
-    CallbackTarget, DirectoryDelegationGrant, DirectoryDelegationRecall, ResolvedStateid,
-    SequenceReplay, SynthMeta,
+    CallbackTarget, DirectoryDelegationGrant, DirectoryDelegationRecall, ReplyLimits,
+    ResolvedStateid, SequenceReplay, SequenceReply, SynthMeta,
 };
 pub(crate) use stateids::{CurrentStateidMode, NormalizedStateid};
 

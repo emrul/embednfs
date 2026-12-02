@@ -2,6 +2,103 @@ use super::*;
 
 use embednfs::NfsServerIdentity;
 
+/// Enforces the negotiated forechannel operation count and both reply size limits.
+/// Origin: pynfs SEQ7, CSESS26, and CSESS27.
+/// RFC: RFC 8881 §§2.10.6.4, 18.36.3.
+#[tokio::test]
+async fn negotiated_forechannel_limits() {
+    let mut stream = connect(start_server().await).await;
+    let exchange = encode_compound("", &[&encode_exchange_id()]);
+    let mut reply = send_rpc(&mut stream, 1, 1, &exchange).await;
+    parse_rpc_reply(&mut reply);
+    assert_eq!(parse_compound_header(&mut reply).0, NfsStat4::Ok as u32);
+    assert_eq!(parse_op_header(&mut reply), (OP_EXCHANGE_ID, 0));
+    let (client, seq) = skip_exchange_id_res(&mut reply);
+    let create = encode_create_session_channels(
+        client,
+        seq,
+        0,
+        0,
+        &ChannelAttrs4 {
+            maxoperations: 4,
+            maxrequestsize: 512,
+            maxresponsesize: 120,
+            maxresponsesize_cached: 100,
+            ..ChannelAttrs4::default()
+        },
+    );
+    let mut reply = send_rpc(&mut stream, 2, 1, &encode_compound("", &[&create])).await;
+    parse_rpc_reply(&mut reply);
+    assert_eq!(parse_compound_header(&mut reply).0, NfsStat4::Ok as u32);
+    assert_eq!(parse_op_header(&mut reply), (OP_CREATE_SESSION, 0));
+    let session = parse_create_session_res(&mut reply);
+
+    let root = encode_putrootfh();
+    let fh = encode_getfh();
+    let create_dir = encode_create_dir("uncreated");
+    let attrs = encode_getattr(&[FATTR4_SUPPORTED_ATTRS, FATTR4_FSID, FATTR4_MAXFILESIZE]);
+    let lookup = encode_lookup("uncreated");
+    let long_lookup = encode_lookup(&"x".repeat(480));
+    for (xid, seq, cache, tail, expected, count) in [
+        (
+            3,
+            1,
+            false,
+            vec![&root, &root, &root, &create_dir],
+            NfsStat4::TooManyOps,
+            1,
+        ),
+        (4, 1, false, vec![&root, &attrs], NfsStat4::RepTooBig, 3),
+        (
+            5,
+            2,
+            true,
+            vec![&root, &create_dir],
+            NfsStat4::RepTooBigToCache,
+            3,
+        ),
+        (
+            6,
+            2,
+            true,
+            vec![&root, &create_dir],
+            NfsStat4::RepTooBigToCache,
+            3,
+        ),
+        (7, 3, false, vec![&root, &lookup], NfsStat4::Noent, 3),
+        (
+            8,
+            4,
+            false,
+            vec![&root, &long_lookup],
+            NfsStat4::ReqTooBig,
+            1,
+        ),
+        (9, 4, false, vec![&root, &fh], NfsStat4::Ok, 3),
+        (
+            10,
+            4,
+            false,
+            vec![&root, &fh],
+            NfsStat4::RetryUncachedRep,
+            2,
+        ),
+    ] {
+        let sequence = encode_sequence_with_cache(&session, seq, 0, cache);
+        let ops: Vec<&[u8]> = std::iter::once(sequence.as_slice())
+            .chain(tail.into_iter().map(Vec::as_slice))
+            .collect();
+        let mut reply = send_rpc(&mut stream, xid, 1, &encode_compound("", &ops)).await;
+        assert!(reply.len() <= 120);
+        if cache {
+            assert!(reply.len() <= 100);
+        }
+        parse_rpc_reply(&mut reply);
+        let (status, _, num_results) = parse_compound_header(&mut reply);
+        assert_eq!((status, num_results), (expected as u32, count), "RPC {xid}");
+    }
+}
+
 // ===== NULL procedure (pynfs COMP1) =====
 
 /// NULL procedure must return success with empty body.
@@ -20,9 +117,7 @@ async fn test_null_procedure() {
 
 // ===== COMPOUND basics =====
 
-/// COMPOUND with unsupported minor versions must return NFS4ERR_MINOR_VERS_MISMATCH.
-/// minor versions 0, 1, and 2 are supported (NFSv4.0, NFSv4.1, NFSv4.2);
-/// any higher minor version still has to be rejected.
+/// COMPOUND with unsupported minor versions must return NFS4ERR_MINOR_VERS_MISMATCH. minor versions 0, 1, and 2 are supported (NFSv4.0, NFSv4.1, NFSv4.2); any higher minor version still has to be rejected.
 /// Origin: `pynfs/nfs4.1/server41tests/st_compound.py` (CODE `COMP4a`, `COMP4b`).
 /// RFC: RFC 8881 §2.10.6.4.
 #[tokio::test]
@@ -41,8 +136,7 @@ async fn test_minor_version_mismatch_rejects_unsupported_minor_versions() {
     assert_eq!(num_results, 0);
 }
 
-/// COMPOUND at minorversion=0 (NFSv4.0) must be accepted and operations
-/// that do not require sessions (PUTROOTFH here) must run normally.
+/// COMPOUND at minorversion=0 (NFSv4.0) must be accepted and operations that do not require sessions (PUTROOTFH here) must run normally.
 /// Origin: portal-sync §13 phase-0 mac-client compatibility probe.
 /// RFC: RFC 7530 §16.
 #[tokio::test]
@@ -62,10 +156,7 @@ async fn test_minorversion_zero_accepts_putrootfh() {
     assert_eq!(num_results, 1);
 }
 
-/// Full NFSv4.0 mount handshake: SETCLIENTID → SETCLIENTID_CONFIRM →
-/// PUTROOTFH → GETATTR. Verifies the v4.0 client-id lifecycle plus the
-/// minorversion=0 dispatch wiring. This is the kernel path macOS
-/// `mount_nfs -o vers=4` follows.
+/// Full NFSv4.0 mount handshake: SETCLIENTID → SETCLIENTID_CONFIRM → PUTROOTFH → GETATTR. Verifies the v4.0 client-id lifecycle plus the minorversion=0 dispatch wiring. This is the kernel path macOS `mount_nfs -o vers=4` follows.
 /// Origin: portal-sync §13 phase-0 mac-client probe; RFC 7530 §16.33–§16.34.
 /// RFC: RFC 7530 §16.33, §16.34.
 #[tokio::test]
@@ -122,8 +213,7 @@ async fn test_v40_setclientid_handshake() {
     assert_eq!(op_status, NfsStat4::Ok as u32);
 }
 
-/// SETCLIENTID_CONFIRM with the wrong verifier must return
-/// NFS4ERR_STALE_CLIENTID (RFC 7530 §16.34).
+/// SETCLIENTID_CONFIRM with the wrong verifier must return NFS4ERR_STALE_CLIENTID (RFC 7530 §16.34).
 /// Origin: portal-sync §13 phase-0 mac-client probe.
 /// RFC: RFC 7530 §16.34.
 #[tokio::test]
@@ -150,12 +240,7 @@ async fn test_v40_setclientid_confirm_rejects_bad_verifier() {
     assert_eq!(status, NfsStat4::StaleClientid as u32);
 }
 
-/// SETCLIENTID and friends must be rejected by an NFSv4.1 server
-/// (minorversion=1) per RFC 8881 §16 mandatory not-to-implement list.
-/// At v4.1 the first-op-must-be-SEQUENCE check fires first, so the
-/// rejection surfaces as `NFS4ERR_OP_NOT_IN_SESSION` rather than
-/// `NFS4ERR_NOTSUPP`. Both forms are correct rejections; the test
-/// guards against accidental v4.0 dispatch in a v4.1 COMPOUND.
+/// SETCLIENTID and friends must be rejected by an NFSv4.1 server (minorversion=1) per RFC 8881 §16 mandatory not-to-implement list. At v4.1 the first-op-must-be-SEQUENCE check fires first, so the rejection surfaces as `NFS4ERR_OP_NOT_IN_SESSION` rather than `NFS4ERR_NOTSUPP`. Both forms are correct rejections; the test guards against accidental v4.0 dispatch in a v4.1 COMPOUND.
 /// Origin: RFC 8881 §16 (must-not-implement v4.0 ops at v4.1).
 /// RFC: RFC 8881 §16, §2.10.6.4.
 #[tokio::test]

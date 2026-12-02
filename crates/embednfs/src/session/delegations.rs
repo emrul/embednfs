@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
-use embednfs_proto::{
-    Clientid4, NfsStat4, SEQ4_STATUS_RECALLABLE_STATE_REVOKED, Sessionid4, Stateid4,
-};
+#[cfg(test)]
+use embednfs_proto::Sessionid4;
+use embednfs_proto::{Clientid4, NfsStat4, SEQ4_STATUS_RECALLABLE_STATE_REVOKED, Stateid4};
 
 use crate::internal::ServerObject;
 
@@ -14,14 +14,8 @@ use super::model::{
 };
 
 impl StateManager {
-    /// Create or reuse a read-only directory delegation stateid.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "directory delegation grants are wired in a later implementation phase"
-        )
-    )]
+    /// Installs or retrieves a directory delegation for state-manager tests.
+    #[cfg(test)]
     pub(crate) async fn create_directory_delegation(
         &self,
         object: ServerObject,
@@ -220,27 +214,6 @@ impl StateManager {
         self.reap_expired_clients().await;
         let mut inner = self.inner.write().await;
         Self::remove_client_delegations_locked(&mut inner, clientid);
-    }
-
-    /// Mark a delegation revoked so the client can acknowledge it with
-    /// `FREE_STATEID`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "recall timeout revocation is wired in a later implementation phase"
-        )
-    )]
-    pub(crate) async fn revoke_delegation_state(&self, stateid: &Stateid4) -> Result<(), NfsStat4> {
-        self.reap_expired_clients().await;
-        let mut inner = self.inner.write().await;
-        let state = inner
-            .delegations
-            .get_mut(&stateid.other)
-            .ok_or(NfsStat4::BadStateid)?;
-        Self::validate_stateid_seq(state.stateid_seq, stateid.seqid)?;
-        state.status = DelegationStatus::Revoked;
-        Ok(())
     }
 
     /// Mark granted delegations for a directory as being recalled.

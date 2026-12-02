@@ -311,6 +311,13 @@ extension trait:
 
 - `GETXATTR`, `SETXATTR`, `LISTXATTRS`, `REMOVEXATTR`
 
+The NFS server admits up to 256 TCP connections and 256 outstanding RPC
+requests, with at most 64 requests per connection. The server closes a
+connection that exceeds admission capacity. NFSv4.1 and v4.2 sessions enforce
+the negotiated request, reply, and cached reply sizes and COMPOUND operation
+count. The server supports up to 1,024 client records and 512 sessions, with
+up to eight sessions per client.
+
 Opt-in Linux NFSv4.1 directory-delegation support:
 
 - `GET_DIR_DELEGATION`

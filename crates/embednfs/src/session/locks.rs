@@ -1,3 +1,4 @@
+use bytes::Bytes;
 use embednfs_proto::{LockDenied4, NfsLockType4, NfsStat4, StateOwner4, Stateid4};
 
 use crate::internal::ServerObject;
@@ -232,7 +233,10 @@ impl StateManager {
             other,
             LockFileState {
                 object,
-                owner: owner.clone(),
+                owner: StateOwner4 {
+                    clientid: owner.clientid,
+                    owner: Bytes::copy_from_slice(&owner.owner),
+                },
                 open_state_other: open_stateid.other,
                 ranges: vec![LockRange {
                     locktype,

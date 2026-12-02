@@ -300,7 +300,7 @@ pub struct CreateSessionRes4 {
     pub back_chan_attrs: ChannelAttrs4,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct SequenceRes4 {
     pub sessionid: Sessionid4,
     pub sequenceid: Sequenceid4,

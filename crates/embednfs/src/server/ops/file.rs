@@ -404,6 +404,9 @@ impl<F: FileSystem> NfsServer<F> {
                 }
             }
             (ServerObject::NamedAttrDir(parent), OpenClaim4::Null(name)) => {
+                if let Err(status) = self.validate_component_name(name) {
+                    return NfsResop4::Open(status, None);
+                }
                 let named = match self.named_attrs() {
                     Some(named) => named,
                     None => return NfsResop4::Open(NfsStat4::Notsupp, None),
