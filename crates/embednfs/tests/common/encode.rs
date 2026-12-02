@@ -367,7 +367,26 @@ pub fn encode_open_create_with_mode(name: &str, share_access: u32, mode: u32) ->
     attrmask.set(FATTR4_MODE);
     let mut vals = BytesMut::new();
     mode.encode(&mut vals);
+    encode_open_create_with_attrs(name, share_access, &attrmask, &vals)
+}
 
+pub fn encode_open_create_with_size(name: &str, size: u64) -> Vec<u8> {
+    let mut attrmask = Bitmap4::new();
+    attrmask.set(FATTR4_SIZE);
+    encode_open_create_with_attrs(
+        name,
+        OPEN4_SHARE_ACCESS_BOTH,
+        &attrmask,
+        &size.to_be_bytes(),
+    )
+}
+
+fn encode_open_create_with_attrs(
+    name: &str,
+    share_access: u32,
+    attrmask: &Bitmap4,
+    vals: &[u8],
+) -> Vec<u8> {
     let mut buf = BytesMut::new();
     OP_OPEN.encode(&mut buf);
     0u32.encode(&mut buf);
@@ -378,7 +397,7 @@ pub fn encode_open_create_with_mode(name: &str, share_access: u32, mode: u32) ->
     1u32.encode(&mut buf);
     0u32.encode(&mut buf);
     attrmask.encode(&mut buf);
-    encode_opaque(&mut buf, &vals);
+    encode_opaque(&mut buf, vals);
     0u32.encode(&mut buf);
     name.to_string().encode(&mut buf);
     buf.to_vec()

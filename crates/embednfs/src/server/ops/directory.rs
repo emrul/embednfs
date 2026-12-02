@@ -645,6 +645,12 @@ impl<F: FileSystem> NfsServer<F> {
             Err(status) => return NfsResop4::Rename(status, None, None),
         };
 
+        for name in [&args.oldname, &args.newname] {
+            if let Err(status) = self.validate_component_name(name) {
+                return NfsResop4::Rename(status, None, None);
+            }
+        }
+
         let (src_dir_id, tgt_dir_id) = match (src_object.clone(), tgt_object.clone()) {
             (ServerObject::Fs(src_dir_id), ServerObject::Fs(tgt_dir_id)) => {
                 (src_dir_id, tgt_dir_id)

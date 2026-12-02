@@ -98,6 +98,67 @@ async fn external_publication_after_cancel() {
     .expect("publisher and callback must complete");
 }
 
+/// Cancelling a reservation while the first callback is pending preserves the remaining recall.
+/// Origin: Review of cancellation during external directory recall.
+/// RFC: RFC 8881 §§10.9.4, 20.2.
+#[tokio::test]
+async fn cancelling_reservation_does_not_stop_pending_recalls() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let fs = MemFs::new();
+        let root = fs.root();
+        let server = NfsServer::builder(fs)
+            .delegation_config(DelegationConfig {
+                directory_delegations: true,
+                recall_timeout: Duration::from_secs(30),
+                ..DelegationConfig::default()
+            })
+            .build();
+        let control = server.control_handle();
+        let port = start_server_instance(server).await;
+        let mut a = connect(port).await;
+        let mut b = connect(port).await;
+        let a_session = setup_named_session_with_callback(&mut a, b"recall-a", 0x4000_1022).await;
+        let b_session = setup_named_session_with_callback(&mut b, b"recall-b", 0x4000_1023).await;
+        let a_state = grant_root_directory_delegation(&mut a, &a_session, 1, 201, "a").await;
+        let b_state = grant_root_directory_delegation(&mut b, &b_session, 1, 202, "b").await;
+
+        let publisher = tokio::spawn({
+            let control = control.clone();
+            async move { control.reserve_directory_mutation(&root).await }
+        });
+        let (mut a_probe, mut b_probe) = ([0; 1], [0; 1]);
+        let (first, first_session, first_state, second, second_session, second_state) =
+            tokio::select! {
+                ready = a.peek(&mut a_probe) => {
+                    assert_eq!(ready.unwrap(), 1);
+                    (&mut a, a_session, a_state, &mut b, b_session, b_state)
+                }
+                ready = b.peek(&mut b_probe) => {
+                    assert_eq!(ready.unwrap(), 1);
+                    (&mut b, b_session, b_state, &mut a, a_session, a_state)
+                }
+            };
+        let callback = read_record(first).await;
+        publisher.abort();
+        assert!(matches!(publisher.await, Err(error) if error.is_cancelled()));
+        let next = tokio::spawn(async move { control.reserve_directory_mutation(&root).await });
+
+        reply_to_callback(first, callback).await;
+        let callback = read_record(second).await;
+        reply_to_callback(second, callback).await;
+        for (client, session, stateid) in [
+            (first, first_session, first_state),
+            (second, second_session, second_state),
+        ] {
+            write_delegreturn_call(client, 203, &session, &stateid).await;
+            assert_compound_final_op_ok(&mut read_record(client).await, 2, OP_DELEGRETURN);
+        }
+        drop(next.await.unwrap().unwrap());
+    })
+    .await
+    .expect("both callbacks and the next reservation must complete before the recall timeout");
+}
+
 /// A paused NFS REMOVE prevents another client from acquiring a directory delegation.
 /// Origin: In-band namespace mutation admission during backend I/O.
 /// RFC: RFC 8881 §§10.9.4, 18.25, 18.39.

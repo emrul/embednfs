@@ -338,8 +338,8 @@ async fn next_callback_target(
 }
 
 async fn recall_directory_delegations(
-    state: &StateManager,
-    backchannels: &BackchannelManager,
+    state: &Arc<StateManager>,
+    backchannels: &Arc<BackchannelManager>,
     delegation_config: &DelegationConfig,
     object: &ServerObject,
     excluded_clientid: Option<Clientid4>,
@@ -355,16 +355,50 @@ async fn recall_directory_delegations(
         return Ok(());
     }
 
-    // No filehandle was ever issued for this object, so no client can hold a
-    // delegation naming it.
-    let Some(fh) = state.object_to_fh(object) else {
-        return Ok(());
-    };
-    for recall in &recalls {
-        if recall.send_callback
-            && let Err(status) =
-                send_directory_recall(state, backchannels, delegation_config, recall, &fh).await
-        {
+    let initiated: Vec<_> = recalls
+        .iter()
+        .filter(|recall| recall.send_callback)
+        .cloned()
+        .collect();
+    if !initiated.is_empty() {
+        // Hand off newly marked recalls before yielding. They must finish even
+        // if the caller drops its reservation or stops waiting for the callback.
+        let state = Arc::clone(state);
+        let backchannels = Arc::clone(backchannels);
+        let config = delegation_config.clone();
+        let fh = state.object_to_fh(object);
+        tokio::spawn(async move {
+            complete_directory_recalls(&state, &backchannels, &config, &initiated, fh.as_ref())
+                .await
+        })
+        .await
+        .map_err(|_| NfsStat4::Serverfault)??;
+    }
+
+    // Every recall already in progress has a worker responsible for its deadline.
+    for recall in recalls.iter().filter(|recall| !recall.send_callback) {
+        while !state.delegation_recall_complete(&recall.stateid).await {
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+    Ok(())
+}
+
+async fn complete_directory_recalls(
+    state: &StateManager,
+    backchannels: &BackchannelManager,
+    delegation_config: &DelegationConfig,
+    recalls: &[DirectoryDelegationRecall],
+    fh: Option<&NfsFh4>,
+) -> Result<(), NfsStat4> {
+    for recall in recalls {
+        let result = match fh {
+            Some(fh) => {
+                send_directory_recall(state, backchannels, delegation_config, recall, fh).await
+            }
+            None => Err(NfsStat4::Stale),
+        };
+        if let Err(status) = result {
             debug!(
                 "directory delegation recall callback failed for client {}: {status:?}",
                 recall.clientid
@@ -380,7 +414,7 @@ async fn recall_directory_delegations(
         }
     }
 
-    wait_for_recalled_delegations(state, delegation_config, &recalls).await
+    wait_for_recalled_delegations(state, delegation_config, recalls).await
 }
 
 async fn send_directory_recall(

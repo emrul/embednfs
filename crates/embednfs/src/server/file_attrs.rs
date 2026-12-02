@@ -7,6 +7,16 @@ use crate::internal::{ObjectId, ServerFileAttr, ServerFileType, ServerObject};
 
 use super::{NfsResult, NfsServer};
 
+// Named attributes are stored as whole values, including any zero-filled gaps.
+const MAX_NAMED_ATTR_SIZE: u64 = 16 * 1024 * 1024;
+
+pub(super) fn checked_named_attr_len(size: u64) -> NfsResult<usize> {
+    if size > MAX_NAMED_ATTR_SIZE {
+        return Err(FsError::FileTooLarge);
+    }
+    usize::try_from(size).map_err(|_| FsError::FileTooLarge)
+}
+
 impl<F: FileSystem> NfsServer<F> {
     pub(super) async fn encode_fattr(
         &self,
@@ -206,17 +216,23 @@ impl<F: FileSystem> NfsServer<F> {
         name: &str,
         size: u64,
     ) -> NfsResult<()> {
+        let size = checked_named_attr_len(size)?;
         let parent_handle = self.resolve_backend_handle(parent).await?;
         let named = self.named_attrs().ok_or(FsError::Unsupported)?;
-        let mut value = named.get_xattr(ctx, &parent_handle, name).await?.to_vec();
-        let size = usize::try_from(size).map_err(|_| FsError::FileTooLarge)?;
-        value.resize(size, 0);
+        let existing = named.get_xattr(ctx, &parent_handle, name).await?;
+        let value = if size <= existing.len() {
+            existing.slice(..size)
+        } else {
+            let mut value = existing.to_vec();
+            value.resize(size, 0);
+            Bytes::from(value)
+        };
         named
             .set_xattr(
                 ctx,
                 &parent_handle,
                 name,
-                Bytes::from(value),
+                value,
                 XattrSetMode::CreateOrReplace,
             )
             .await
@@ -234,13 +250,17 @@ impl<F: FileSystem> NfsServer<F> {
         offset: u64,
         data: &[u8],
     ) -> NfsResult<u32> {
+        let len = u32::try_from(data.len()).map_err(|_| FsError::FileTooLarge)?;
+        let end = offset
+            .checked_add(u64::from(len))
+            .ok_or(FsError::FileTooLarge)?;
+        let end = checked_named_attr_len(end)?;
+        let offset = checked_named_attr_len(offset)?;
         let parent_handle = self.resolve_backend_handle(parent).await?;
         let named = self.named_attrs().ok_or(FsError::Unsupported)?;
-        let mut value = named.get_xattr(ctx, &parent_handle, name).await?.to_vec();
-        let offset = usize::try_from(offset).map_err(|_| FsError::FileTooLarge)?;
-        let end = offset
-            .checked_add(data.len())
-            .ok_or(FsError::FileTooLarge)?;
+        let existing = named.get_xattr(ctx, &parent_handle, name).await?;
+        let _ = checked_named_attr_len(existing.len() as u64)?;
+        let mut value = existing.to_vec();
         if end > value.len() {
             value.resize(end, 0);
         }
@@ -254,7 +274,7 @@ impl<F: FileSystem> NfsServer<F> {
                 XattrSetMode::CreateOrReplace,
             )
             .await?;
-        Ok(data.len() as u32)
+        Ok(len)
     }
 
     pub(super) async fn refresh_xattr_summary(

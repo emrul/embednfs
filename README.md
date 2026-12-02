@@ -302,6 +302,10 @@ Supported through extensions:
 - `LINK`
 - macOS named-attribute and xattr flows behind `OPENATTR`
 
+The server limits named-attribute file values written through `OPENATTR` to
+16 MiB. A larger create, resize, or write returns `NFS4ERR_FBIG`. Backends can
+enforce smaller limits.
+
 Linux xattr ops on the NFSv4.2 path (RFC 8276), served through the `Xattrs`
 extension trait:
 

@@ -217,7 +217,7 @@ async fn test_named_attr_lookup_missing_returns_noent() {
     assert_eq!(op_status, NfsStat4::Noent as u32);
 }
 
-/// Named attributes support open-create, write, close, read-back, and remove.
+/// Named attributes support create, write, close, and remove and reject oversized updates.
 /// Origin: RFC- and macOS-client-driven named-attribute workflow.
 /// RFC: RFC 8881 §5.3.
 #[tokio::test]
@@ -276,7 +276,34 @@ async fn test_named_attr_open_create_write_close_and_remove() {
     assert_eq!(op_status, NfsStat4::Ok as u32);
     let xattr_fh = parse_getfh(&mut resp);
 
-    let seq_op = encode_sequence(&sessionid, 2, 0);
+    let over_limit = 16 * 1024 * 1024 + 1;
+    let putfh_op = encode_putfh(&xattr_fh);
+    let oversized_write = encode_write(&stateid, over_limit - 1, b"x");
+    let oversized_setattr = encode_setattr_size(&stateid, over_limit);
+    let oversized_open = encode_open_create_with_size("user.too-big", over_limit);
+    for (seq, tail) in [
+        (2, vec![&putfh_op, &oversized_write]),
+        (3, vec![&putfh_op, &oversized_setattr]),
+        (
+            4,
+            vec![&rootfh_op, &lookup_file_op, &openattr_op, &oversized_open],
+        ),
+    ] {
+        let sequence = encode_sequence(&sessionid, seq, 0);
+        let ops: Vec<&[u8]> = std::iter::once(sequence.as_slice())
+            .chain(tail.into_iter().map(Vec::as_slice))
+            .collect();
+        let compound = encode_compound("named-attr-too-big", &ops);
+        let mut resp = send_rpc(&mut stream, 100 + seq, 1, &compound).await;
+        parse_rpc_reply(&mut resp);
+        let (status, _, num_results) = parse_compound_header(&mut resp);
+        assert_eq!(
+            (status, num_results),
+            (NfsStat4::Fbig as u32, ops.len() as u32)
+        );
+    }
+
+    let seq_op = encode_sequence(&sessionid, 5, 0);
     let putfh_op = encode_putfh(&xattr_fh);
     let write_op = encode_write(&stateid, 0, b"hello-xattr");
     let close_op = encode_close(&stateid);
@@ -306,7 +333,7 @@ async fn test_named_attr_open_create_write_close_and_remove() {
     assert_eq!(op_status, NfsStat4::Ok as u32);
     let _ = parse_stateid(&mut resp);
 
-    let seq_op = encode_sequence(&sessionid, 3, 0);
+    let seq_op = encode_sequence(&sessionid, 6, 0);
     let rootfh_op = encode_putrootfh();
     let lookup_file_op = encode_lookup("notes.txt");
     let openattr_op = encode_openattr(false);
@@ -335,7 +362,7 @@ async fn test_named_attr_open_create_write_close_and_remove() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].1, "user.created");
 
-    let seq_op = encode_sequence(&sessionid, 4, 0);
+    let seq_op = encode_sequence(&sessionid, 7, 0);
     let rootfh_op = encode_putrootfh();
     let lookup_file_op = encode_lookup("notes.txt");
     let openattr_op = encode_openattr(false);

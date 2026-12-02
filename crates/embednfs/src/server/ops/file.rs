@@ -453,6 +453,13 @@ impl<F: FileSystem> NfsServer<F> {
                                 }
                                 Createhow4::Exclusive(_) => Default::default(),
                             };
+                            let initial_size =
+                                match super::super::file_attrs::checked_named_attr_len(
+                                    set_attrs.size.unwrap_or_default(),
+                                ) {
+                                    Ok(size) => size,
+                                    Err(e) => return NfsResop4::Open(e.to_nfsstat4(), None),
+                                };
                             let _reservation = match self
                                 .reserve_directory_excluding(&container, sequence_clientid)
                                 .await
@@ -460,16 +467,12 @@ impl<F: FileSystem> NfsServer<F> {
                                 Ok(guard) => guard,
                                 Err(status) => return NfsResop4::Open(status, None),
                             };
-                            let mut initial = vec![];
-                            if let Some(size) = set_attrs.size {
-                                initial.resize(size as usize, 0);
-                            }
                             if let Err(e) = named
                                 .set_xattr(
                                     request_ctx,
                                     &parent_handle,
                                     name,
-                                    Bytes::from(initial),
+                                    Bytes::from(vec![0; initial_size]),
                                     Self::open_set_mode(how),
                                 )
                                 .await

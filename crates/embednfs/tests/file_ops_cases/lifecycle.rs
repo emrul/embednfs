@@ -1337,6 +1337,42 @@ async fn test_rename_nonexistent_source() {
     assert_eq!(status, NfsStat4::Noent as u32);
 }
 
+/// RENAME rejects invalid components in either name.
+/// Origin: Review of RENAME component validation and pynfs RNM14.
+/// RFC: RFC 8881 §§12.4, 18.26.3.
+#[tokio::test]
+async fn test_rename_validates_both_names() {
+    let port = start_server().await;
+    let mut stream = connect(port).await;
+    let session = setup_session(&mut stream).await;
+    for (index, (old_name, new_name, expected)) in [
+        ("", "entry", NfsStat4::Inval),
+        ("entry", "", NfsStat4::Inval),
+        (".", "entry", NfsStat4::Badname),
+        ("entry", "..", NfsStat4::Badname),
+        ("dir/entry", "entry", NfsStat4::Badchar),
+        ("entry", "dir/entry", NfsStat4::Badchar),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seq = index as u32 + 1;
+        let ops = encode_compound(
+            "rename-components",
+            &[
+                &encode_sequence(&session, seq, 0),
+                &encode_putrootfh(),
+                &encode_savefh(),
+                &encode_rename(old_name, new_name),
+            ],
+        );
+        let mut reply = send_rpc(&mut stream, seq + 2, 1, &ops).await;
+        parse_rpc_reply(&mut reply);
+        let (status, _, count) = parse_compound_header(&mut reply);
+        assert_eq!((status, count), (expected as u32, 4));
+    }
+}
+
 /// RENAME over a non-empty target directory leaves both names unchanged.
 /// Origin: RFC 8881 §18.26.3 target replacement must fail atomically for non-empty directories.
 /// RFC: RFC 8881 §18.26.3.

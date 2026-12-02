@@ -167,7 +167,11 @@ impl XdrDecode for CbCompound4Res {
         let status = NfsStat4::decode(src)?;
         let tag = String::decode(src)?;
         let len = u32::decode(src)? as usize;
-        let mut resarray = Vec::with_capacity(len);
+        // Each result starts with an operation number and a status.
+        if len > src.len() / 8 {
+            return Err(XdrError::Underflow);
+        }
+        let mut resarray = Vec::new();
         for _ in 0..len {
             resarray.push(NfsCbResop4::decode(src)?);
         }
