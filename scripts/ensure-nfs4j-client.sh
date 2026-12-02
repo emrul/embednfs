@@ -2,8 +2,10 @@
 set -euo pipefail
 
 NFS4J_REPO_URL="${NFS4J_REPO_URL:-https://github.com/PeronGH/nfs4j.git}"
-NFS4J_REF="${NFS4J_REF:-9d433b98bf56ea6d5cf791388c9d75ad32d5d0f2}"
+PINNED_NFS4J_REF="9d433b98bf56ea6d5cf791388c9d75ad32d5d0f2"
+NFS4J_REF="${NFS4J_REF:-${PINNED_NFS4J_REF}}"
 NFS4J_CACHE_DIR="${NFS4J_CACHE_DIR:-/tmp/nfs4j}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 log() {
   printf '==> %s\n' "$*" >&2
@@ -57,15 +59,34 @@ if [[ "${current_ref}" != "${NFS4J_REF}" ]]; then
   git -C "${NFS4J_CACHE_DIR}" checkout --detach "${NFS4J_REF}" 1>&2
 fi
 
+build_dir="${NFS4J_CACHE_DIR}"
+if [[ "${NFS4J_REF}" == "${PINNED_NFS4J_REF}" ]]; then
+  # The pinned harness sends 1 MiB writes. Give its session room for those
+  # operations and their RPC framing while preserving a clean source checkout.
+  build_dir="$(mktemp -d "${TMPDIR:-/tmp}/embednfs-nfs4j-build.XXXXXX")"
+  trap 'rm -rf -- "${build_dir}"' EXIT
+  git -C "${NFS4J_CACHE_DIR}" archive HEAD | tar -x -C "${build_dir}"
+  git -C "${build_dir}" apply "${SCRIPT_DIR}/nfs4j-forechannel.patch"
+fi
+
 log "Building nfs4j basic-client"
 (
-  cd "${NFS4J_CACHE_DIR}"
+  cd "${build_dir}"
   mvn -pl basic-client -am -DskipTests package 1>&2
 )
 
-jar_path="$(find "${NFS4J_CACHE_DIR}/basic-client/target" -maxdepth 1 -type f -name '*-jar-with-dependencies.jar' | sort | head -n 1)"
+jar_path="$(find "${build_dir}/basic-client/target" -maxdepth 1 -type f -name '*-jar-with-dependencies.jar' | sort | head -n 1)"
 if [[ -z "${jar_path}" ]]; then
   fail "failed to locate nfs4j basic-client jar-with-dependencies"
+fi
+
+if [[ "${build_dir}" != "${NFS4J_CACHE_DIR}" ]]; then
+  artifact_dir="${NFS4J_CACHE_DIR}/basic-client/target"
+  mkdir -p "${artifact_dir}"
+  staged_jar="$(mktemp "${artifact_dir}/embednfs-nfs4j.XXXXXX")"
+  cp "${jar_path}" "${staged_jar}"
+  jar_path="${artifact_dir}/$(basename "${jar_path}")"
+  mv "${staged_jar}" "${jar_path}"
 fi
 
 printf '%s\n' "${jar_path}"

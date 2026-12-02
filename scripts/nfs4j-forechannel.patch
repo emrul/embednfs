@@ -1,0 +1,11 @@
+--- a/core/src/main/java/org/dcache/nfs/v4/CompoundBuilder.java
++++ b/core/src/main/java/org/dcache/nfs/v4/CompoundBuilder.java
+@@ -244,6 +244,6 @@
+         chan_attrs.ca_maxoperations = new count4(8192);
+         chan_attrs.ca_maxrequests = new count4(8192);
+-        chan_attrs.ca_maxrequestsize = new count4(8192);
+-        chan_attrs.ca_maxresponsesize = new count4(8192);
++        chan_attrs.ca_maxrequestsize = new count4(2 * 1024 * 1024);
++        chan_attrs.ca_maxresponsesize = new count4(2 * 1024 * 1024);
+         chan_attrs.ca_maxresponsesize_cached = new count4(8);
+         chan_attrs.ca_rdma_ird = new uint32_t[0];
