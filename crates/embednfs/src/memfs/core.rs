@@ -5,7 +5,7 @@ use bytes::Bytes;
 
 use crate::fs::{
     AccessMask, Attrs, CommitSupport, CreateKind, CreateRequest, CreateResult, DirEntry, DirPage,
-    FileSystem, FsCapabilities, FsError, FsLimits, FsResult, FsStats, HardLinks, ObjectType,
+    FileSystem, FsCapabilities, FsError, FsId, FsLimits, FsResult, FsStats, HardLinks, ObjectType,
     ReadResult, RequestContext, SetAttrs, Symlinks, Timestamp, WriteResult, WriteStability, Xattrs,
 };
 
@@ -286,33 +286,18 @@ impl FileSystem for MemFs {
         parent: &Self::Handle,
         name: &str,
     ) -> FsResult<()> {
-        let (mut inner, _guards) = self.namespace_write(&[(*parent, name)]).await?;
-        let child_id = {
-            let parent_inode = inner.inodes.get(parent).ok_or(FsError::Stale)?;
-            match &parent_inode.data {
-                InodeData::Directory(entries) => *entries.get(name).ok_or(FsError::NotFound)?,
-                _ => return Err(FsError::NotDirectory),
-            }
-        };
+        self.remove_entry(parent, name, None).await
+    }
 
-        if let Some(child) = inner.inodes.get(&child_id)
-            && let InodeData::Directory(entries) = &child.data
-            && !entries.is_empty()
-        {
-            return Err(FsError::NotEmpty);
-        }
-
-        if let Some(parent_inode) = inner.inodes.get_mut(parent) {
-            if let InodeData::Directory(entries) = &mut parent_inode.data {
-                let _ = entries.remove(name);
-            }
-            self.touch_change(&mut parent_inode.attrs);
-            parent_inode.attrs.mtime = Timestamp::now();
-        }
-
-        Self::remove_if_unlinked(&mut inner, child_id);
-        Self::recompute_link_counts(&mut inner);
-        Ok(())
+    async fn remove_if_file_id(
+        &self,
+        _ctx: &RequestContext,
+        parent: &Self::Handle,
+        name: &str,
+        fsid: FsId,
+        fileid: u64,
+    ) -> FsResult<()> {
+        self.remove_entry(parent, name, Some((fsid, fileid))).await
     }
 
     async fn rename(

@@ -831,6 +831,23 @@ pub trait FileSystem: Send + Sync + 'static {
     async fn remove(&self, ctx: &RequestContext, parent: &Self::Handle, name: &str)
     -> FsResult<()>;
 
+    /// Removes a file or empty directory only if the entry still has the expected identity.
+    ///
+    /// Compare the entry's filesystem and file ID inside the same namespace
+    /// transaction that removes it. Return [`FsError::Stale`] on mismatch
+    /// before changing the directory. Backends without conditional removal
+    /// return [`FsError::Unsupported`] before mutation.
+    async fn remove_if_file_id(
+        &self,
+        _ctx: &RequestContext,
+        _parent: &Self::Handle,
+        _name: &str,
+        _fsid: FsId,
+        _fileid: u64,
+    ) -> FsResult<()> {
+        Err(FsError::Unsupported)
+    }
+
     /// Renames or moves an entry, applying the source and destination conditions atomically with the move.
     /// Renaming an existing entry to itself succeeds. Backends unable to
     /// guarantee the requested policy return [`FsError::Unsupported`] before mutation.

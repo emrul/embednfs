@@ -42,6 +42,42 @@ async fn create_write_read_round_trip() {
 }
 
 #[tokio::test]
+async fn conditional_remove_requires_the_current_file_id() {
+    let fs = MemFs::with_cache_domain();
+    let ctx = RequestContext::anonymous();
+    let root = fs.root();
+    let request = CreateRequest {
+        kind: CreateKind::File,
+        attrs: SetAttrs::default(),
+    };
+    let first = fs
+        .create(&ctx, &root, "first", request.clone())
+        .await
+        .unwrap();
+    let second = fs.create(&ctx, &root, "second", request).await.unwrap();
+
+    let result = fs
+        .remove_if_file_id(&ctx, &root, "second", first.attrs.fsid, first.attrs.fileid)
+        .await;
+    assert_eq!(result, Err(FsError::Stale));
+    assert_eq!(fs.lookup(&ctx, &root, "second").await, Ok(second.handle));
+
+    fs.remove_if_file_id(
+        &ctx,
+        &root,
+        "second",
+        second.attrs.fsid,
+        second.attrs.fileid,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fs.lookup(&ctx, &root, "second").await,
+        Err(FsError::NotFound)
+    );
+}
+
+#[tokio::test]
 async fn readdir_returns_inline_attrs_when_requested() {
     let fs = MemFs::new();
     let ctx = RequestContext::anonymous();

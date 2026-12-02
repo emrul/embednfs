@@ -1,13 +1,52 @@
 use std::sync::atomic::Ordering;
 
 use crate::fs::{
-    Attrs, AuthContext, FsError, FsResult, ObjectType, RequestContext, SetAttrs, SetTime, Timestamp,
+    Attrs, AuthContext, FsError, FsId, FsResult, ObjectType, RequestContext, SetAttrs, SetTime,
+    Timestamp,
 };
 
 use super::MemFs;
 use super::state::{Inode, InodeData, MemFsInner};
 
 impl MemFs {
+    pub(super) async fn remove_entry(
+        &self,
+        parent: &u64,
+        name: &str,
+        expected: Option<(FsId, u64)>,
+    ) -> FsResult<()> {
+        let (mut inner, _guards) = self.namespace_write(&[(*parent, name)]).await?;
+        let child_id = {
+            let parent_inode = inner.inodes.get(parent).ok_or(FsError::Stale)?;
+            match &parent_inode.data {
+                InodeData::Directory(entries) => *entries.get(name).ok_or(FsError::NotFound)?,
+                _ => return Err(FsError::NotDirectory),
+            }
+        };
+
+        let child = inner.inodes.get(&child_id).ok_or(FsError::Stale)?;
+        if expected.is_some_and(|identity| identity != (child.attrs.fsid, child.attrs.fileid)) {
+            return Err(FsError::Stale);
+        }
+        if let InodeData::Directory(entries) = &child.data
+            && !entries.is_empty()
+        {
+            return Err(FsError::NotEmpty);
+        }
+
+        if let Some(parent_inode) = inner.inodes.get_mut(parent) {
+            if let InodeData::Directory(entries) = &mut parent_inode.data {
+                let _ = entries.remove(name);
+            }
+            self.touch_change(&mut parent_inode.attrs);
+            parent_inode.attrs.mtime = Timestamp::now();
+        }
+
+        Self::remove_if_unlinked(&mut inner, child_id);
+        Self::recompute_link_counts(&mut inner);
+        Ok(())
+    }
+
     pub(super) fn next_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
