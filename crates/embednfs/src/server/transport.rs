@@ -71,17 +71,24 @@ fn callback_overload_reply(record: &Bytes) -> (Option<Bytes>, bool) {
         && call.prog == NFS_PROGRAM
         && call.vers == NFS_V4
         && call.proc_num == 1
-        && let Ok((args, count)) = Compound4Args::decode_with_max_operations(&mut src, 3)
+        && let Ok((args, count)) = Compound4Args::decode_with_max_operations(&mut src, 4)
         && matches!(args.minorversion, 1 | 2)
         && matches!(args.argarray.first(), Some(NfsArgop4::Sequence(_)))
     {
         // Reserve separate, bounded capacity for returning recalled state.
-        let returns_delegation = count == 3
+        // Linux sends SEQUENCE, PUTFH, GETATTR, DELEGRETURN; other clients
+        // omit the GETATTR.
+        let returns_delegation = count == args.argarray.len()
             && matches!(
                 args.argarray.as_slice(),
                 [
                     NfsArgop4::Sequence(_),
                     NfsArgop4::Putfh(_),
+                    NfsArgop4::DelegReturn(_)
+                ] | [
+                    NfsArgop4::Sequence(_),
+                    NfsArgop4::Putfh(_),
+                    NfsArgop4::Getattr(_),
                     NfsArgop4::DelegReturn(_)
                 ]
             );
@@ -530,5 +537,50 @@ mod tests {
         let _ = tx.send_replace(true);
         assert!(waiting.await.is_none());
         assert_eq!(server.available_permits(), 1);
+    }
+
+    fn compound_record(ops: &[u32]) -> Bytes {
+        let mut record = BytesMut::new();
+        let null = OpaqueAuth::null();
+        encode_rpc_call(&mut record, 7, NFS_PROGRAM, NFS_V4, 1, &null, &null);
+        "".to_string().encode(&mut record);
+        1u32.encode(&mut record);
+        (ops.len() as u32).encode(&mut record);
+        for &op in ops {
+            op.encode(&mut record);
+            match op {
+                OP_SEQUENCE => {
+                    record.extend_from_slice(&[0; 16]);
+                    for value in [1u32, 0, 0, 0] {
+                        value.encode(&mut record);
+                    }
+                }
+                OP_PUTFH => Bytes::from_static(&[1; 8]).encode(&mut record),
+                OP_GETATTR => [1u32, 0].iter().for_each(|word| word.encode(&mut record)),
+                _ => Stateid4::default().encode(&mut record),
+            }
+        }
+        record.freeze()
+    }
+
+    #[test]
+    fn delegation_return_forms_use_reserved_capacity() {
+        let returns = |ops: &[u32]| callback_overload_reply(&compound_record(ops)).1;
+        assert!(returns(&[OP_SEQUENCE, OP_PUTFH, OP_DELEGRETURN]));
+        // Linux adds GETATTR before DELEGRETURN.
+        assert!(returns(&[
+            OP_SEQUENCE,
+            OP_PUTFH,
+            OP_GETATTR,
+            OP_DELEGRETURN
+        ]));
+        assert!(!returns(&[OP_SEQUENCE, OP_PUTFH, OP_GETATTR]));
+        assert!(!returns(&[
+            OP_SEQUENCE,
+            OP_PUTFH,
+            OP_GETATTR,
+            OP_DELEGRETURN,
+            OP_GETATTR
+        ]));
     }
 }
