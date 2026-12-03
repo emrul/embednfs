@@ -426,7 +426,7 @@ mod tests {
         });
 
         let result = state
-            .create_directory_delegation(ServerObject::Fs(1), 1, None)
+            .create_directory_delegation(ServerObject::Fs(1), 1)
             .await;
         assert_eq!(result.err(), Some(NfsStat4::Stale));
         assert!(

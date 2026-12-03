@@ -188,14 +188,13 @@ async fn test_test_stateids_checks_nonzero_seqids() {
 async fn test_directory_delegation_stateid_reuses_and_returns() {
     let state = StateManager::new();
     let object = ServerObject::Fs(44);
-    let sessionid = [0x44; 16];
     let stateid = state
-        .create_directory_delegation(object.clone(), 41, Some(sessionid))
+        .create_directory_delegation(object.clone(), 41)
         .await
         .unwrap();
 
     let repeated = state
-        .create_directory_delegation(object.clone(), 41, Some(sessionid))
+        .create_directory_delegation(object.clone(), 41)
         .await
         .unwrap();
     assert_eq!(repeated, stateid);
@@ -205,11 +204,8 @@ async fn test_directory_delegation_stateid_reuses_and_returns() {
         let delegation = inner.delegations.get(&stateid.other).unwrap();
         assert_eq!(delegation.object, object);
         assert_eq!(delegation.clientid, 41);
-        assert_eq!(delegation.sessionid, Some(sessionid));
         assert_eq!(delegation.kind, DelegationKind::DirectoryRead);
         assert_eq!(delegation.status, DelegationStatus::Granted);
-        let _granted_at = delegation.granted_at;
-        assert!(delegation.last_recall_at.is_none());
         assert!(
             inner
                 .dir_delegations
@@ -250,7 +246,7 @@ async fn test_directory_delegation_stateid_reuses_and_returns() {
 async fn test_delegation_return_validates_owner_and_seqid() {
     let state = StateManager::new();
     let stateid = state
-        .create_directory_delegation(ServerObject::Fs(45), 51, None)
+        .create_directory_delegation(ServerObject::Fs(45), 51)
         .await
         .unwrap();
 
@@ -291,7 +287,7 @@ async fn test_delegation_return_validates_owner_and_seqid() {
 async fn test_free_stateid_requires_revoked_delegation() {
     let state = StateManager::new();
     let stateid = state
-        .create_directory_delegation(ServerObject::Fs(46), 61, None)
+        .create_directory_delegation(ServerObject::Fs(46), 61)
         .await
         .unwrap();
 
@@ -324,15 +320,15 @@ async fn test_free_stateid_requires_revoked_delegation() {
 async fn test_purge_and_expiry_remove_client_delegations() {
     let state = StateManager::new();
     let client_one_first = state
-        .create_directory_delegation(ServerObject::Fs(47), 71, None)
+        .create_directory_delegation(ServerObject::Fs(47), 71)
         .await
         .unwrap();
     let client_one_second = state
-        .create_directory_delegation(ServerObject::Fs(48), 71, None)
+        .create_directory_delegation(ServerObject::Fs(48), 71)
         .await
         .unwrap();
     let client_two = state
-        .create_directory_delegation(ServerObject::Fs(49), 72, None)
+        .create_directory_delegation(ServerObject::Fs(49), 72)
         .await
         .unwrap();
 
@@ -355,7 +351,7 @@ async fn test_purge_and_expiry_remove_client_delegations() {
         .await
         .unwrap();
     let expired_delegation = expiring_state
-        .create_directory_delegation(ServerObject::Fs(50), client.clientid, None)
+        .create_directory_delegation(ServerObject::Fs(50), client.clientid)
         .await
         .unwrap();
 

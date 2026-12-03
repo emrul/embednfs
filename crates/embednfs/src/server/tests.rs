@@ -108,7 +108,7 @@ mod retirement_fence {
         let scoped = ServerObject::Fs(object);
         let _ = server
             .state
-            .create_directory_delegation(scoped.clone(), 41, None)
+            .create_directory_delegation(scoped.clone(), 41)
             .await
             .expect("grant a directory delegation");
         assert_eq!(
@@ -239,7 +239,7 @@ mod retirement_fence {
         assert!(
             server
                 .state
-                .create_directory_delegation(object, 1, None)
+                .create_directory_delegation(object, 1)
                 .await
                 .is_err(),
             "a delegation must not be granted for a retired object",

@@ -78,24 +78,14 @@ pub(crate) enum ResolvedStateid {
     Lock(ResolvedLockState),
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "grant, callback, and recall phases will consume all delegation state fields"
-    )
-)]
 #[derive(Debug)]
 pub(super) struct DelegationState {
     pub grant_call: Option<embednfs_proto::ReferringCall>,
     pub object: ServerObject,
     pub clientid: Clientid4,
-    pub sessionid: Option<Sessionid4>,
     pub stateid_seq: u32,
     pub kind: DelegationKind,
     pub status: DelegationStatus,
-    pub granted_at: Instant,
-    pub last_recall_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

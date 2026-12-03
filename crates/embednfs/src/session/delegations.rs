@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
-#[cfg(test)]
-use embednfs_proto::Sessionid4;
 use embednfs_proto::{Clientid4, NfsStat4, SEQ4_STATUS_RECALLABLE_STATE_REVOKED, Stateid4};
 
 use crate::internal::ServerObject;
@@ -20,7 +18,6 @@ impl StateManager {
         &self,
         object: ServerObject,
         clientid: Clientid4,
-        sessionid: Option<Sessionid4>,
     ) -> Result<Stateid4, NfsStat4> {
         // The retired check lives **inside** the write guard below, not here:
         // the invalidation sweep takes that same guard, so checking outside it
@@ -58,12 +55,9 @@ impl StateManager {
                 grant_call: None,
                 object: object.clone(),
                 clientid,
-                sessionid,
                 stateid_seq: 1,
                 kind: DelegationKind::DirectoryRead,
                 status: DelegationStatus::Granted,
-                granted_at: self.config.now(),
-                last_recall_at: None,
             },
         );
         let _ = inner
@@ -154,13 +148,10 @@ impl StateManager {
             DelegationState {
                 object: object.clone(),
                 clientid,
-                sessionid: grant_call.map(|call| call.sessionid),
                 grant_call,
                 stateid_seq: 1,
                 kind: DelegationKind::DirectoryRead,
                 status: DelegationStatus::Granted,
-                granted_at: self.config.now(),
-                last_recall_at: None,
             },
         );
         let _ = inner
@@ -224,7 +215,6 @@ impl StateManager {
     ) -> Vec<DirectoryDelegationRecall> {
         self.reap_expired_clients().await;
         let mut inner = self.inner.write().await;
-        let now = self.config.now();
         let others = inner
             .dir_delegations
             .get(object)
@@ -243,7 +233,6 @@ impl StateManager {
                 DelegationStatus::Granted if excluded_clientid == Some(state.clientid) => continue,
                 DelegationStatus::Granted => {
                     state.status = DelegationStatus::RecallInProgress;
-                    state.last_recall_at = Some(now);
                     true
                 }
                 DelegationStatus::RecallInProgress => false,
