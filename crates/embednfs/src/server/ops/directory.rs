@@ -94,7 +94,7 @@ impl<F: FileSystem> NfsServer<F> {
                     .await
                 {
                     Ok(created) => match self
-                        .register_handle_with_permit(&created.handle, Some(permit))
+                        .register_handle_with_permit(&created.handle, permit)
                         .await
                     {
                         Ok(object_id) => (ServerObject::Fs(object_id), ServerFileType::Symlink),

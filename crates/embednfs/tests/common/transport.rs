@@ -34,6 +34,18 @@ pub async fn send_rpc_record_with_auth(
     cred: &OpaqueAuth,
     verf: &OpaqueAuth,
 ) -> (Bytes, usize) {
+    write_rpc_call(stream, xid, proc_num, payload, cred, verf).await;
+    read_rpc_record(stream).await
+}
+
+pub async fn write_rpc_call(
+    stream: &mut TcpStream,
+    xid: u32,
+    proc_num: u32,
+    payload: &[u8],
+    cred: &OpaqueAuth,
+    verf: &OpaqueAuth,
+) {
     let mut msg = BytesMut::with_capacity(256);
     xid.encode(&mut msg);
     0u32.encode(&mut msg);
@@ -49,7 +61,9 @@ pub async fn send_rpc_record_with_auth(
     stream.write_all(&len.to_be_bytes()).await.unwrap();
     stream.write_all(&msg).await.unwrap();
     stream.flush().await.unwrap();
+}
 
+pub async fn read_rpc_record(stream: &mut TcpStream) -> (Bytes, usize) {
     let mut resp = BytesMut::new();
     let mut fragment_count = 0usize;
     loop {

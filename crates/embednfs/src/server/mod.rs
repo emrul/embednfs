@@ -213,11 +213,10 @@ impl<F: FileSystem> NfsServerBuilder<F> {
             )),
             handle_to_object: Arc::new(RwLock::new(HashMap::new())),
             object_to_handle: Arc::new(RwLock::new(HashMap::new())),
-            backend_object_capacity: Arc::new(Semaphore::new(
-                self.state_limits
-                    .max_backend_objects
-                    .clamp(1, Semaphore::MAX_PERMITS),
-            )),
+            backend_object_capacity: crate::session::registry_capacity(
+                self.state_limits.max_backend_objects,
+                1,
+            ),
             reservations: Arc::new(ObjectReservations::new()),
             cache_observer: None,
             next_object_id: AtomicU64::new(1),
@@ -227,6 +226,7 @@ impl<F: FileSystem> NfsServerBuilder<F> {
             auth_policy: self.auth_policy,
             backchannels: Arc::new(backchannel::BackchannelManager::default()),
             active_requests: Arc::new(Semaphore::new(transport::MAX_SERVER_REQUESTS)),
+            active_delegation_returns: Arc::new(Semaphore::new(transport::MAX_DELEGATION_RETURNS)),
         };
         if let Some(domain) = server.fs.cache_domain() {
             server.reservations = domain.table.clone();
@@ -271,7 +271,7 @@ pub struct NfsServer<F: FileSystem> {
     state: Arc<StateManager>,
     handle_to_object: Arc<RwLock<HashMap<F::Handle, ObjectId>>>,
     object_to_handle: Arc<RegisteredHandles<F::Handle>>,
-    backend_object_capacity: Arc<Semaphore>,
+    backend_object_capacity: Option<Arc<Semaphore>>,
     reservations: Arc<ObjectReservations<F::Handle>>,
     cache_observer: Option<Arc<dyn cache_domain::DirectoryRecall<F::Handle>>>,
     next_object_id: AtomicU64,
@@ -283,6 +283,7 @@ pub struct NfsServer<F: FileSystem> {
     auth_policy: AuthPolicy,
     backchannels: Arc<backchannel::BackchannelManager>,
     active_requests: Arc<Semaphore>,
+    active_delegation_returns: Arc<Semaphore>,
 }
 
 /// Cloneable control handle for a running [`NfsServer`].
@@ -611,7 +612,7 @@ impl<F: FileSystem> NfsServer<F> {
             .await?;
         Ok(CreateResult {
             handle: self
-                .register_handle_with_permit(&created.handle, Some(permit))
+                .register_handle_with_permit(&created.handle, permit)
                 .await?,
             attrs: created.attrs,
         })

@@ -3,8 +3,8 @@ use std::sync::Arc;
 use bytes::{Bytes, BytesMut};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 use tokio::net::TcpStream;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
-use tracing::{debug, trace, warn};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use tracing::{trace, warn};
 
 use embednfs_proto::xdr::*;
 use embednfs_proto::*;
@@ -16,7 +16,7 @@ use super::compound::{
     error_res_for_op, res_status, sequence_error_compound, sequence_only_compound,
 };
 use super::compound_limits::{
-    ReplyBudget, SEQUENCE_RESULT_SIZE, error_result_size, reply_header_size,
+    CompoundReply, SEQUENCE_RESULT_SIZE, error_result_size, reply_header_size,
 };
 use super::{
     CONN_BUF_SIZE, Compound4Res, MAX_FRAGMENT_SIZE, NfsServer, RPC_FRAG_LEN_MASK,
@@ -25,13 +25,72 @@ use super::{
 
 pub(super) const MAX_SERVER_REQUESTS: usize = 256;
 pub(super) const MAX_SERVER_CONNECTIONS: usize = 256;
+pub(super) const MAX_DELEGATION_RETURNS: usize = 16;
 const MAX_CONNECTION_REQUESTS: usize = 64;
-const OUTBOUND_CAPACITY: usize = MAX_CONNECTION_REQUESTS + 1;
+const OUTBOUND_CAPACITY: usize = MAX_CONNECTION_REQUESTS + 2;
+
+type RequestPermits = (OwnedSemaphorePermit, OwnedSemaphorePermit);
 
 pub(super) struct OutboundRecord {
     pub(super) bytes: Bytes,
     // Keep the request admitted until the reply is written or discarded.
-    pub(super) permits: Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
+    pub(super) permits: Option<RequestPermits>,
+    pub(super) flushed: Option<oneshot::Sender<()>>,
+}
+
+async fn admit_request(
+    connection: &Arc<Semaphore>,
+    server: &Arc<Semaphore>,
+    callbacks_started: &mut watch::Receiver<bool>,
+) -> Option<RequestPermits> {
+    if let (Ok(connection), Ok(server)) = (
+        connection.clone().try_acquire_owned(),
+        server.clone().try_acquire_owned(),
+    ) {
+        return Some((connection, server));
+    }
+
+    tokio::select! {
+        biased;
+        _ = callbacks_started.wait_for(|started| *started) => None,
+        permits = async {
+            let connection = connection.clone().acquire_owned().await.ok()?;
+            let server = server.clone().acquire_owned().await.ok()?;
+            Some((connection, server))
+        } => permits,
+    }
+}
+
+fn callback_overload_reply(record: &Bytes) -> (Option<Bytes>, bool) {
+    let mut src = record.clone();
+    let Ok(call) = RpcCallHeader::decode(&mut src) else {
+        return (None, false);
+    };
+    let mut response = BytesMut::new();
+    if call.rpcvers == RPC_VERSION
+        && call.prog == NFS_PROGRAM
+        && call.vers == NFS_V4
+        && call.proc_num == 1
+        && let Ok((args, count)) = Compound4Args::decode_with_max_operations(&mut src, 3)
+        && matches!(args.minorversion, 1 | 2)
+        && matches!(args.argarray.first(), Some(NfsArgop4::Sequence(_)))
+    {
+        // Reserve separate, bounded capacity for returning recalled state.
+        let returns_delegation = count == 3
+            && matches!(
+                args.argarray.as_slice(),
+                [
+                    NfsArgop4::Sequence(_),
+                    NfsArgop4::Putfh(_),
+                    NfsArgop4::DelegReturn(_)
+                ]
+            );
+        encode_rpc_reply_accepted(&mut response, call.xid);
+        sequence_error_compound(&args.tag, NfsStat4::Delay).encode(&mut response);
+        return (Some(response.freeze()), returns_delegation);
+    }
+    encode_rpc_reply_system_err(&mut response, call.xid);
+    (Some(response.freeze()), false)
 }
 
 #[expect(
@@ -68,10 +127,12 @@ impl<F: FileSystem> NfsServer<F> {
         let connection_id = self.state.alloc_connection_id();
         let (mut reader, writer) = stream.into_split();
         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_CAPACITY);
-        self.backchannels
+        let mut callbacks_started = self
+            .backchannels
             .register_connection(connection_id, outbound_tx.clone());
         let writer_task = tokio::spawn(async move { write_records(writer, outbound_rx).await });
         let connection_requests = Arc::new(Semaphore::new(MAX_CONNECTION_REQUESTS));
+        let delegation_returns = Arc::new(Semaphore::new(1));
 
         let mut read_result = Ok(());
         loop {
@@ -136,17 +197,50 @@ impl<F: FileSystem> NfsServer<F> {
                 continue;
             }
 
-            // Never wait for a call permit on the reader: admitted calls may be
-            // waiting for a callback reply that arrives over this same connection.
-            let permits = match (
-                connection_requests.clone().try_acquire_owned(),
-                self.active_requests.clone().try_acquire_owned(),
-            ) {
-                (Ok(connection), Ok(server)) => (connection, server),
-                _ => {
-                    debug!("RPC request limit reached on connection {connection_id}");
-                    writer_task.abort();
-                    break;
+            // Pause ordinary forechannels while capacity is exhausted. A
+            // connection carrying recalls must keep reading callback replies.
+            let permits = match admit_request(
+                &connection_requests,
+                &self.active_requests,
+                &mut callbacks_started,
+            )
+            .await
+            {
+                Some(permits) => permits,
+                None => {
+                    let (reply, returns_delegation) = callback_overload_reply(&record);
+                    let permits = returns_delegation
+                        .then(|| {
+                            Some((
+                                delegation_returns.clone().try_acquire_owned().ok()?,
+                                self.active_delegation_returns
+                                    .clone()
+                                    .try_acquire_owned()
+                                    .ok()?,
+                            ))
+                        })
+                        .flatten();
+                    if let Some(permits) = permits {
+                        permits
+                    } else {
+                        if let Some(bytes) = reply {
+                            // Keep at most one unadmitted reply per connection.
+                            let (flushed, written) = oneshot::channel();
+                            if outbound_tx
+                                .send(OutboundRecord {
+                                    bytes,
+                                    permits: None,
+                                    flushed: Some(flushed),
+                                })
+                                .await
+                                .is_err()
+                                || written.await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
                 }
             };
             let server = self.clone();
@@ -159,6 +253,7 @@ impl<F: FileSystem> NfsServer<F> {
                     .send(OutboundRecord {
                         bytes: response,
                         permits: Some(permits),
+                        flushed: None,
                     })
                     .await;
             }));
@@ -299,13 +394,13 @@ impl<F: FileSystem> NfsServer<F> {
                             None
                         };
 
-                        let budget = if args.minorversion == 0 {
-                            Some(ReplyBudget::for_v4_0(header_size))
-                        } else {
-                            replay_token
-                                .as_ref()
-                                .map(|token| ReplyBudget::new(token.reply_limits, header_size))
-                        };
+                        let body_start = response.len();
+                        let mut reply = CompoundReply::new(
+                            &mut response,
+                            &args.tag,
+                            args.minorversion,
+                            replay_token.as_ref().map(|token| token.reply_limits),
+                        );
                         let result = self
                             .handle_compound(
                                 args,
@@ -313,11 +408,10 @@ impl<F: FileSystem> NfsServer<F> {
                                 prepared_sequence,
                                 &request_ctx,
                                 connection_id,
-                                budget,
+                                &mut reply,
                             )
                             .await;
-                        let body_start = response.len();
-                        result.encode(&mut response);
+                        reply.finish(result.status, result.resarray.len());
                         if let Some(token) = replay_token {
                             let cached = replay_cache_entry(
                                 &response,
@@ -374,6 +468,7 @@ async fn write_records(
     while let Some(OutboundRecord {
         bytes: mut response,
         permits: _permits,
+        flushed,
     }) = outbound_rx.recv().await
     {
         while !response.is_empty() {
@@ -393,6 +488,47 @@ async fn write_records(
             writer.write_all(&fragment).await?;
         }
         writer.flush().await?;
+        if let Some(flushed) = flushed {
+            let _ = flushed.send(());
+        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn request_waits_for_global_capacity() {
+        let connection = Arc::new(Semaphore::new(1));
+        let server = Arc::new(Semaphore::new(0));
+        let (_tx, mut rx) = watch::channel(false);
+        let waiting = admit_request(&connection, &server, &mut rx);
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("request bypassed global capacity"),
+            () = std::future::ready(()) => {}
+        }
+        server.add_permits(1);
+        assert!(waiting.await.is_some());
+    }
+
+    #[tokio::test]
+    async fn starting_a_callback_unblocks_the_record_reader() {
+        let connection = Arc::new(Semaphore::new(0));
+        let server = Arc::new(Semaphore::new(1));
+        let (tx, mut rx) = watch::channel(false);
+        let waiting = admit_request(&connection, &server, &mut rx);
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("request bypassed connection capacity before any callback"),
+            () = std::future::ready(()) => {}
+        }
+        let _ = tx.send_replace(true);
+        assert!(waiting.await.is_none());
+        assert_eq!(server.available_permits(), 1);
+    }
 }

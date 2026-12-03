@@ -600,13 +600,15 @@ impl StateManager {
             return Err(NfsStat4::StaleClientid);
         }
         match client.lease_state {
-            ClientLeaseState::Active { .. } => {
+            ClientLeaseState::Active { deadline } if now < deadline => {
                 client.lease_state = ClientLeaseState::Active {
                     deadline: self.lease_deadline(now),
                 };
                 Ok(())
             }
-            ClientLeaseState::Revoked { .. } => Err(NfsStat4::Expired),
+            ClientLeaseState::Active { .. } | ClientLeaseState::Revoked { .. } => {
+                Err(NfsStat4::Expired)
+            }
         }
     }
 

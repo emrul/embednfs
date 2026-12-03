@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use dashmap::DashMap;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use embednfs_proto::xdr::*;
 use embednfs_proto::*;
@@ -34,9 +34,14 @@ pub(crate) struct CallbackRequest {
 
 #[derive(Default)]
 pub(crate) struct BackchannelManager {
-    connections: DashMap<u64, mpsc::Sender<OutboundRecord>>,
+    connections: DashMap<u64, BackchannelConnection>,
     waiters: DashMap<(u64, u32), oneshot::Sender<Bytes>>,
     next_xid: AtomicU32,
+}
+
+struct BackchannelConnection {
+    outbound: mpsc::Sender<OutboundRecord>,
+    started: watch::Sender<bool>,
 }
 
 struct CallbackWaiter<'a> {
@@ -55,8 +60,16 @@ impl BackchannelManager {
         &self,
         connection_id: u64,
         sender: mpsc::Sender<OutboundRecord>,
-    ) {
-        let _ = self.connections.insert(connection_id, sender);
+    ) -> watch::Receiver<bool> {
+        let (started, receiver) = watch::channel(false);
+        let _ = self.connections.insert(
+            connection_id,
+            BackchannelConnection {
+                outbound: sender,
+                started,
+            },
+        );
+        receiver
     }
 
     pub(crate) fn unregister_connection(&self, connection_id: u64) {
@@ -84,11 +97,18 @@ impl BackchannelManager {
         &self,
         request: CallbackRequest,
     ) -> Result<CbCompound4Res, CallbackError> {
-        let sender = self
-            .connections
-            .get(&request.connection_id)
-            .ok_or(CallbackError::NoConnection)?
-            .clone();
+        let sender = {
+            let connection = self
+                .connections
+                .get(&request.connection_id)
+                .ok_or(CallbackError::NoConnection)?;
+            let _ = connection.started.send_if_modified(|started| {
+                let first = !*started;
+                *started = true;
+                first
+            });
+            connection.outbound.clone()
+        };
         let mut xid = self
             .next_xid
             .fetch_add(1, Ordering::Relaxed)
@@ -121,6 +141,7 @@ impl BackchannelManager {
                 .send(OutboundRecord {
                     bytes: payload.freeze(),
                     permits: None,
+                    flushed: None,
                 })
                 .await
                 .map_err(|_| CallbackError::SendFailed)?;
@@ -157,7 +178,7 @@ mod tests {
     async fn test_send_callback_routes_reply_by_xid() {
         let manager = Arc::new(BackchannelManager::default());
         let (tx, mut rx) = mpsc::channel(1);
-        manager.register_connection(7, tx);
+        let _ = manager.register_connection(7, tx);
 
         let sessionid = [0x44; 16];
         let stateid = Stateid4 {

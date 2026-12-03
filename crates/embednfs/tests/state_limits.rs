@@ -135,6 +135,33 @@ async fn backend_object_limit_rejects_create_before_mutation() {
     let _ = request(&mut stream, &session, 4, &[&root, &next], NfsStat4::Ok).await;
 }
 
+/// Default exports keep issuing handles as entries are created and deleted.
+/// Origin: code review regression for lifetime filehandle quotas.
+/// RFC: RFC 8881 §§4.2.2, 18.3.3, and 18.25.3.
+#[tokio::test]
+async fn default_export_allows_directory_churn() {
+    assert_eq!(StateLimits::default().max_backend_objects, usize::MAX);
+    assert_eq!(
+        StateLimits::default().max_named_attribute_objects,
+        usize::MAX
+    );
+    let mut stream = connect(start_server().await).await;
+    let session = setup_session(&mut stream).await;
+    let root = encode_putrootfh();
+    let create = encode_create_dir("scratch");
+    let remove = encode_remove("scratch");
+    for sequence in 1..=8 {
+        let _ = request(
+            &mut stream,
+            &session,
+            sequence,
+            &[&root, &create, &encode_getfh(), &root, &remove],
+            NfsStat4::Ok,
+        )
+        .await;
+    }
+}
+
 /// A full synthetic registry refuses attribute creation without writing an xattr.
 /// Origin: embednfs review regression for named-attribute metadata admission.
 /// RFC: RFC 8881 §§5.3 and 18.17.3.

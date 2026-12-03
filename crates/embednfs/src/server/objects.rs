@@ -11,15 +11,20 @@ pub(super) type RegisteredHandles<H> = RwLock<HashMap<ObjectId, RegisteredHandle
 
 pub(super) struct RegisteredHandle<H> {
     handle: H,
-    _permit: OwnedSemaphorePermit,
+    _permit: Option<OwnedSemaphorePermit>,
 }
 
 impl<F: FileSystem> NfsServer<F> {
-    pub(super) fn reserve_backend_object(&self) -> NfsResult<OwnedSemaphorePermit> {
+    pub(super) fn reserve_backend_object(&self) -> NfsResult<Option<OwnedSemaphorePermit>> {
         self.backend_object_capacity
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| FsError::Delay)
+            .as_ref()
+            .map(|capacity| {
+                capacity
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| FsError::Delay)
+            })
+            .transpose()
     }
 
     pub(super) async fn register_handle(&self, handle: &F::Handle) -> NfsResult<ObjectId> {
@@ -57,7 +62,7 @@ impl<F: FileSystem> NfsServer<F> {
         }
 
         let permit = match permit {
-            Some(permit) => permit,
+            Some(permit) => Some(permit),
             None => self.reserve_backend_object()?,
         };
         let mut object_to_handle = self.object_to_handle.write().await;

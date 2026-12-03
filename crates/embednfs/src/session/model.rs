@@ -35,7 +35,7 @@ pub(crate) struct SynthMeta {
 
 pub(super) struct RegisteredSynthMeta {
     pub attrs: SynthMeta,
-    pub _permit: tokio::sync::OwnedSemaphorePermit,
+    pub _permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 #[derive(Debug, Clone)]

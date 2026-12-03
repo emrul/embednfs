@@ -71,6 +71,25 @@ async fn test_legacy_lock_and_unlock() {
     assert_eq!(parse_op_header(&mut reply), (OP_OPEN_CONFIRM, 0));
     let open = parse_stateid(&mut reply);
 
+    let lockt = encode_lockt(WRITE_LT, 0, 10, clientid, b"owner");
+    let mut reply = legacy_call(&mut stream, 40, &[&putfh, &lockt]).await;
+    let _ = parse_op_header(&mut reply);
+    assert_eq!(parse_op_header(&mut reply), (OP_LOCKT, 0));
+
+    let stale_lockt = encode_lockt(WRITE_LT, 0, 10, clientid + 1, b"owner");
+    let mut reply = send_rpc(
+        &mut stream,
+        41,
+        1,
+        &encode_compound_minor("stale-lock-test", 0, &[&putfh, &stale_lockt]),
+    )
+    .await;
+    parse_rpc_reply(&mut reply);
+    assert_eq!(
+        parse_compound_header(&mut reply).0,
+        NfsStat4::StaleClientid as u32
+    );
+
     let wrong_owner = encode_lock_new(WRITE_LT, false, 0, 10, &open, b"owner", clientid + 1);
     let mut reply = send_rpc(
         &mut stream,

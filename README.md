@@ -248,13 +248,13 @@ renders the numeric ids directly, which is what the localhost use case wants.
 ## NFS state limits
 
 `NfsServer::builder(fs).state_limits(...)` sets the bounds on retained NFS state.
-The defaults allow 16,384 open states, 8,192 lock states, 256 ranges per lock
-state, 262,144 backend objects (including the root), and 65,536 synthetic
-named-attribute objects. Open capacity becomes available on close, lease expiry,
-or object retirement. Existing handles remain usable when the object registries
-are full. Registering more objects requires capacity. Use
-`NfsServerControl::retire_handles` when withdrawing backend handles to release
-their registry entries and any associated named-attribute state.
+The defaults allow 16,384 open states, 8,192 lock states, and 256 ranges per lock
+state. Open capacity becomes available on close, lease expiry, or object
+retirement. The backend and named-attribute handle registries are unlimited by
+default so long-running exports can keep issuing handles. An explicitly
+configured registry limit counts distinct objects over the export's lifetime.
+Use `NfsServerControl::retire_handles` when withdrawing backend handles to
+release their registry entries and associated named-attribute state.
 
 COMPOUND requests carry at most 64 operations. NFSv4.1 and v4.2 sessions may
 negotiate lower operation counts and reply sizes. NFSv4.0 replies have a 4 MiB

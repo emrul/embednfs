@@ -6,7 +6,7 @@ use crate::fs::{FileSystem, RequestContext};
 use crate::session::{CurrentStateidMode, NormalizedStateid};
 
 use super::NfsServer;
-use super::compound_limits::{ReplyBudget, error_result_size};
+use super::compound_limits::{CompoundReply, error_result_size};
 
 #[derive(Default)]
 struct CompoundExecutionState {
@@ -27,7 +27,7 @@ impl<F: FileSystem> NfsServer<F> {
         mut prepared_sequence: Option<NfsResop4>,
         request_ctx: &RequestContext,
         connection_id: u64,
-        mut reply_budget: Option<ReplyBudget>,
+        reply: &mut CompoundReply<'_>,
     ) -> Compound4Res {
         let op_names: Vec<&'static str> = args.argarray.iter().map(argop_name).collect();
         debug!(
@@ -63,6 +63,7 @@ impl<F: FileSystem> NfsServer<F> {
             if allows_compound_without_sequence(first_op) {
                 if total_ops != 1 {
                     let res = error_res_for_op(first_op, NfsStat4::NotOnlyOp);
+                    reply.append_error(&res);
                     return Compound4Res {
                         status: NfsStat4::NotOnlyOp,
                         tag: args.tag,
@@ -76,6 +77,7 @@ impl<F: FileSystem> NfsServer<F> {
                     NfsStat4::OpNotInSession
                 };
                 let res = error_res_for_op(first_op, status);
+                reply.append_error(&res);
                 return Compound4Res {
                     status,
                     tag: args.tag,
@@ -104,6 +106,7 @@ impl<F: FileSystem> NfsServer<F> {
             if idx > 0 {
                 if matches!(&op, NfsArgop4::Sequence(_)) {
                     let res = NfsResop4::Sequence(NfsStat4::SequencePos, None);
+                    reply.append_error(&res);
                     resarray.push(res);
                     overall_status = NfsStat4::SequencePos;
                     break;
@@ -111,6 +114,7 @@ impl<F: FileSystem> NfsServer<F> {
 
                 if let NfsArgop4::BindConnToSession(_) = &op {
                     let res = NfsResop4::BindConnToSession(NfsStat4::NotOnlyOp, None);
+                    reply.append_error(&res);
                     resarray.push(res);
                     overall_status = NfsStat4::NotOnlyOp;
                     break;
@@ -121,6 +125,7 @@ impl<F: FileSystem> NfsServer<F> {
                     && idx + 1 != total_ops
                 {
                     let res = NfsResop4::DestroySession(NfsStat4::NotOnlyOp);
+                    reply.append_error(&res);
                     resarray.push(res);
                     overall_status = NfsStat4::NotOnlyOp;
                     break;
@@ -131,6 +136,7 @@ impl<F: FileSystem> NfsServer<F> {
                     && args.clientid == clientid
                 {
                     let res = NfsResop4::DestroyClientid(NfsStat4::ClientidBusy);
+                    reply.append_error(&res);
                     resarray.push(res);
                     overall_status = NfsStat4::ClientidBusy;
                     break;
@@ -140,10 +146,10 @@ impl<F: FileSystem> NfsServer<F> {
             let next_error = operations
                 .peek()
                 .map_or(0, |(_, next)| error_result_size(next));
-            if let Some(budget) = &reply_budget
-                && let Err(status) = budget.check_operation(&op, next_error)
-            {
-                resarray.push(error_res_for_op(&op, status));
+            if let Err(status) = reply.check_operation(&op, next_error) {
+                let res = error_res_for_op(&op, status);
+                reply.append_error(&res);
+                resarray.push(res);
                 overall_status = status;
                 break;
             }
@@ -174,17 +180,17 @@ impl<F: FileSystem> NfsServer<F> {
                 }
             };
             let status = res_status(&res);
-            if let Some(budget) = &mut reply_budget
-                && let Err(status) = budget.accept_result(
-                    &res,
-                    if status == NfsStat4::Ok {
-                        next_error
-                    } else {
-                        0
-                    },
-                )
-            {
-                resarray.push(error_res_for_op(&op, status));
+            if let Err(status) = reply.accept_result(
+                &res,
+                if status == NfsStat4::Ok {
+                    next_error
+                } else {
+                    0
+                },
+            ) {
+                let res = error_res_for_op(&op, status);
+                reply.append_error(&res);
+                resarray.push(res);
                 overall_status = status;
                 break;
             }
