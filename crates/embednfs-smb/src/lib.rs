@@ -1,7 +1,10 @@
 //! SMB shares backed by embednfs filesystem object handles.
 //!
 //! A share is rooted at one filesystem and runs with one storage principal.
-//! Provision its SMB user on the server before serving it.
+//! Provision its SMB user on the server before serving it, and build the
+//! server with `SmbServer::builder().require_signing(true)`:
+//! nothing checks this until [`register_filesystem_share`], which rejects a
+//! server that allows unsigned sessions.
 //! Delete-on-close requires a nonzero file ID and an implementation of
 //! [`FileSystem::remove_if_file_id`] so the identity check and unlink happen
 //! in one backend transaction.

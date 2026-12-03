@@ -834,9 +834,11 @@ pub trait FileSystem: Send + Sync + 'static {
     /// Removes a file or empty directory only if the entry still has the expected identity.
     ///
     /// Compare the entry's filesystem and file ID inside the same namespace
-    /// transaction that removes it. Return [`FsError::Stale`] on mismatch
-    /// before changing the directory. Backends without conditional removal
-    /// return [`FsError::Unsupported`] before mutation.
+    /// transaction that removes it. Return [`FsError::NotFound`] when `name`
+    /// is absent, [`FsError::Stale`] when it names a different object, and
+    /// [`FsError::NotEmpty`] for a non-empty directory, each before changing
+    /// the directory. Backends without conditional removal return
+    /// [`FsError::Unsupported`] before mutation.
     async fn remove_if_file_id(
         &self,
         _ctx: &RequestContext,
