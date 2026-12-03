@@ -21,6 +21,7 @@ mod locks;
 mod metadata;
 mod model;
 mod opens;
+mod owner_sequence;
 mod sequence;
 mod stateids;
 #[cfg(test)]
@@ -110,6 +111,7 @@ pub(crate) use model::{
     CallbackTarget, DirectoryDelegationGrant, DirectoryDelegationRecall, ReplyLimits,
     ResolvedStateid, SequenceReplay, SequenceReply, SynthMeta,
 };
+pub(crate) use owner_sequence::PendingOwnerSequence;
 pub(crate) use stateids::{CurrentStateidMode, NormalizedStateid};
 
 /// Length of the random per-boot filehandle prefix.
@@ -234,6 +236,7 @@ impl StateManager {
                 dir_delegations: HashMap::new(),
                 client_delegations: HashMap::new(),
                 metadata: HashMap::new(),
+                owner_sequences: HashMap::new(),
             })),
             open_capacity: Arc::new(Semaphore::new(
                 config.limits.max_open_states.min(Semaphore::MAX_PERMITS),

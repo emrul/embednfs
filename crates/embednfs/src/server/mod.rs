@@ -37,6 +37,7 @@ mod compound;
 mod compound_limits;
 mod file_attrs;
 mod objects;
+mod owner_sequence;
 use objects::RegisteredHandles;
 mod ops;
 use cache_domain::ObjectReservations;

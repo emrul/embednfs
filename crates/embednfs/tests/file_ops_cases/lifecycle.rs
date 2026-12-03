@@ -702,7 +702,7 @@ async fn test_v40_open_confirm_write_close_lifecycle_hooks() {
     );
 
     let putfh_op = encode_putfh(&fh);
-    let open_confirm_op = encode_open_confirm_stateid(&open_stateid);
+    let open_confirm_op = encode_open_confirm_seqid(&open_stateid, 1);
     let compound = encode_compound_minor("v40-open-confirm", 0, &[&putfh_op, &open_confirm_op]);
     let mut resp = send_rpc(&mut stream, 4, 1, &compound).await;
     parse_rpc_reply(&mut resp);
@@ -736,7 +736,7 @@ async fn test_v40_open_confirm_write_close_lifecycle_hooks() {
     assert_eq!(committed, FILE_SYNC4);
 
     let putfh_op = encode_putfh(&fh);
-    let close_op = encode_close(&confirmed_stateid);
+    let close_op = encode_close_seqid(&confirmed_stateid, 2);
     let compound = encode_compound_minor("v40-close", 0, &[&putfh_op, &close_op]);
     let mut resp = send_rpc(&mut stream, 6, 1, &compound).await;
     parse_rpc_reply(&mut resp);

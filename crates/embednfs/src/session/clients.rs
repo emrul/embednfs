@@ -468,6 +468,9 @@ impl StateManager {
 
     fn revoke_client_state(inner: &mut StateInner, clientid: Clientid4) {
         inner
+            .owner_sequences
+            .retain(|owner, _| owner.clientid != clientid);
+        inner
             .open_files
             .retain(|_, state| state.clientid != clientid);
         inner
