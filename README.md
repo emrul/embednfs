@@ -38,18 +38,18 @@ The workspace contains four crates.
 ## Use this fork
 
 The crates.io packages belong to the upstream project. To use this fork’s
-v0.7.0 API, select the crate you need from the Git tag.
+v0.8.0 API, select the crate you need from the Git tag.
 
 ```bash
-cargo add embednfs --git https://github.com/emrul/embednfs --tag v0.7.0
+cargo add embednfs --git https://github.com/emrul/embednfs --tag v0.8.0
 # For Windows shares, also add the SMB adapter.
-cargo add embednfs-smb --git https://github.com/emrul/embednfs --tag v0.7.0
+cargo add embednfs-smb --git https://github.com/emrul/embednfs --tag v0.8.0
 ```
 
 The checkout pins the development compiler in [rust-toolchain.toml](rust-toolchain.toml).
 For applications using these crates as dependencies, the declared minimum Rust
 versions are 1.88 for NFS and 1.95 for the optional SMB adapter.
-[Release notes](https://github.com/emrul/embednfs/releases/tag/v0.7.0)
+[Release notes](https://github.com/emrul/embednfs/releases/tag/v0.8.0)
 
 ## NFS quick start
 
