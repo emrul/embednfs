@@ -11,7 +11,7 @@ pub fn mount_nfs_rs(port: u16) -> Box<dyn Mount> {
 }
 
 pub fn mount_nfs_rs_with_options(port: u16, options: NfsRsMountOptions) -> Box<dyn Mount> {
-    let mut params = vec![format!("version=4.1"), format!("nfsport={port}")];
+    let mut params = vec!["version=4.1".to_string(), format!("nfsport={port}")];
     if let Some(rsize) = options.rsize {
         params.push(format!("rsize={rsize}"));
     }

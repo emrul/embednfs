@@ -6,17 +6,17 @@ use crate::fs::{FileSystem, RequestContext};
 use crate::session::{CurrentStateidMode, NormalizedStateid};
 
 use super::NfsServer;
-use super::compound_limits::{ReplyBudget, error_result_size};
+use super::compound_limits::{CompoundReply, error_result_size};
 
 #[derive(Default)]
-struct CompoundExecutionState {
+pub(super) struct CompoundExecutionState {
     grant_call: Option<ReferringCall>,
-    current_fh: Option<NfsFh4>,
+    pub(super) current_fh: Option<NfsFh4>,
     current_stateid: Option<Stateid4>,
     saved_fh: Option<NfsFh4>,
     saved_stateid: Option<Stateid4>,
     /// COMPOUND minor version (0 = NFSv4.0, 1 = NFSv4.1, 2 = NFSv4.2).
-    minorversion: u32,
+    pub(super) minorversion: u32,
 }
 
 impl<F: FileSystem> NfsServer<F> {
@@ -27,7 +27,7 @@ impl<F: FileSystem> NfsServer<F> {
         mut prepared_sequence: Option<NfsResop4>,
         request_ctx: &RequestContext,
         connection_id: u64,
-        mut reply_budget: Option<ReplyBudget>,
+        reply: &mut CompoundReply<'_>,
     ) -> Compound4Res {
         let op_names: Vec<&'static str> = args.argarray.iter().map(argop_name).collect();
         debug!(
@@ -63,6 +63,7 @@ impl<F: FileSystem> NfsServer<F> {
             if allows_compound_without_sequence(first_op) {
                 if total_ops != 1 {
                     let res = error_res_for_op(first_op, NfsStat4::NotOnlyOp);
+                    reply.append_error(&res);
                     return Compound4Res {
                         status: NfsStat4::NotOnlyOp,
                         tag: args.tag,
@@ -76,6 +77,7 @@ impl<F: FileSystem> NfsServer<F> {
                     NfsStat4::OpNotInSession
                 };
                 let res = error_res_for_op(first_op, status);
+                reply.append_error(&res);
                 return Compound4Res {
                     status,
                     tag: args.tag,
@@ -104,6 +106,7 @@ impl<F: FileSystem> NfsServer<F> {
             if idx > 0 {
                 if matches!(&op, NfsArgop4::Sequence(_)) {
                     let res = NfsResop4::Sequence(NfsStat4::SequencePos, None);
+                    reply.append_error(&res);
                     resarray.push(res);
                     overall_status = NfsStat4::SequencePos;
                     break;
@@ -111,6 +114,7 @@ impl<F: FileSystem> NfsServer<F> {
 
                 if let NfsArgop4::BindConnToSession(_) = &op {
                     let res = NfsResop4::BindConnToSession(NfsStat4::NotOnlyOp, None);
+                    reply.append_error(&res);
                     resarray.push(res);
                     overall_status = NfsStat4::NotOnlyOp;
                     break;
@@ -121,6 +125,7 @@ impl<F: FileSystem> NfsServer<F> {
                     && idx + 1 != total_ops
                 {
                     let res = NfsResop4::DestroySession(NfsStat4::NotOnlyOp);
+                    reply.append_error(&res);
                     resarray.push(res);
                     overall_status = NfsStat4::NotOnlyOp;
                     break;
@@ -131,6 +136,7 @@ impl<F: FileSystem> NfsServer<F> {
                     && args.clientid == clientid
                 {
                     let res = NfsResop4::DestroyClientid(NfsStat4::ClientidBusy);
+                    reply.append_error(&res);
                     resarray.push(res);
                     overall_status = NfsStat4::ClientidBusy;
                     break;
@@ -140,17 +146,17 @@ impl<F: FileSystem> NfsServer<F> {
             let next_error = operations
                 .peek()
                 .map_or(0, |(_, next)| error_result_size(next));
-            if let Some(budget) = &reply_budget
-                && let Err(status) = budget.check_operation(&op, next_error)
-            {
-                resarray.push(error_res_for_op(&op, status));
+            if let Err(status) = reply.check_operation(&op, next_error) {
+                let res = error_res_for_op(&op, status);
+                reply.append_error(&res);
+                resarray.push(res);
                 overall_status = status;
                 break;
             }
-            let res = match (&op, prepared_sequence.take()) {
-                (NfsArgop4::Sequence(_), Some(res)) if idx == 0 => res,
+            let (res, owner_sequence) = match (&op, prepared_sequence.take()) {
+                (NfsArgop4::Sequence(_), Some(res)) if idx == 0 => (res, None),
                 _ => {
-                    let operation = self.handle_op(
+                    let operation = self.handle_sequenced_op(
                         &op,
                         &mut compound_state,
                         request_ctx,
@@ -174,19 +180,22 @@ impl<F: FileSystem> NfsServer<F> {
                 }
             };
             let status = res_status(&res);
-            if let Some(budget) = &mut reply_budget
-                && let Err(status) = budget.accept_result(
-                    &res,
-                    if status == NfsStat4::Ok {
-                        next_error
-                    } else {
-                        0
-                    },
-                )
-            {
-                resarray.push(error_res_for_op(&op, status));
+            if let Err(status) = reply.accept_result(
+                &res,
+                if status == NfsStat4::Ok {
+                    next_error
+                } else {
+                    0
+                },
+            ) {
+                let res = error_res_for_op(&op, status);
+                reply.append_error(&res);
+                resarray.push(res);
                 overall_status = status;
                 break;
+            }
+            if let Some(sequence) = owner_sequence {
+                sequence.finish(&res, status, compound_state.current_fh.clone());
             }
             trace!("  result: op={}, status={:?}", resop_name(&res), status);
             if status != NfsStat4::Ok {
@@ -208,7 +217,7 @@ impl<F: FileSystem> NfsServer<F> {
         }
     }
 
-    async fn handle_op(
+    pub(super) async fn handle_op(
         &self,
         op: &NfsArgop4,
         state: &mut CompoundExecutionState,
@@ -503,13 +512,12 @@ impl<F: FileSystem> NfsServer<F> {
                     }
                 }
             }
-            NfsArgop4::ReleaseLockowner(_) => {
+            NfsArgop4::ReleaseLockowner(args) => {
                 if state.minorversion != 0 {
                     NfsResop4::ReleaseLockowner(NfsStat4::Notsupp)
                 } else {
-                    // We do not track per-lockowner sequence state separately
-                    // from open-owners, so releasing one is a no-op success.
-                    NfsResop4::ReleaseLockowner(NfsStat4::Ok)
+                    let result = self.state.release_lock_owner(&args.lock_owner).await;
+                    NfsResop4::ReleaseLockowner(result.err().unwrap_or(NfsStat4::Ok))
                 }
             }
             NfsArgop4::Lock(_) | NfsArgop4::Lockt(_) | NfsArgop4::Locku(_)

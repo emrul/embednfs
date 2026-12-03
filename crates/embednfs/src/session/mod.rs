@@ -21,6 +21,7 @@ mod locks;
 mod metadata;
 mod model;
 mod opens;
+mod owner_sequence;
 mod sequence;
 mod stateids;
 #[cfg(test)]
@@ -43,9 +44,10 @@ pub struct StateLimits {
     /// Maximum disjoint ranges tracked by one lock state.
     pub max_lock_ranges_per_state: usize,
     /// Maximum backend objects registered for the lifetime of the export.
-    /// The root always has a slot.
+    /// The root always has a slot. `usize::MAX` disables this limit.
     pub max_backend_objects: usize,
-    /// Maximum synthetic named-attribute files and directories.
+    /// Maximum synthetic named-attribute files and directories registered for
+    /// the lifetime of the export. `usize::MAX` disables this limit.
     pub max_named_attribute_objects: usize,
 }
 
@@ -55,10 +57,14 @@ impl Default for StateLimits {
             max_open_states: 16_384,
             max_lock_states: 8_192,
             max_lock_ranges_per_state: 256,
-            max_backend_objects: 262_144,
-            max_named_attribute_objects: 65_536,
+            max_backend_objects: usize::MAX,
+            max_named_attribute_objects: usize::MAX,
         }
     }
+}
+
+pub(crate) fn registry_capacity(max: usize, min: usize) -> Option<Arc<Semaphore>> {
+    (max != usize::MAX).then(|| Arc::new(Semaphore::new(max.clamp(min, Semaphore::MAX_PERMITS))))
 }
 
 type NowFn = Arc<dyn Fn() -> Instant + Send + Sync>;
@@ -105,6 +111,7 @@ pub(crate) use model::{
     CallbackTarget, DirectoryDelegationGrant, DirectoryDelegationRecall, ReplyLimits,
     ResolvedStateid, SequenceReplay, SequenceReply, SynthMeta,
 };
+pub(crate) use owner_sequence::PendingOwnerSequence;
 pub(crate) use stateids::{CurrentStateidMode, NormalizedStateid};
 
 /// Length of the random per-boot filehandle prefix.
@@ -144,7 +151,7 @@ fn new_fh_boot_nonce() -> [u8; FH_NONCE_LEN] {
 pub(crate) struct StateManager {
     inner: Arc<RwLock<StateInner>>,
     open_capacity: Arc<Semaphore>,
-    named_attribute_capacity: Arc<Semaphore>,
+    named_attribute_capacity: Option<Arc<Semaphore>>,
     /// Lock-free file handle mappings (hot path).
     fh_to_object: DashMap<Vec<u8>, ServerObject>,
     object_to_fh: DashMap<ServerObject, Vec<u8>>,
@@ -229,16 +236,15 @@ impl StateManager {
                 dir_delegations: HashMap::new(),
                 client_delegations: HashMap::new(),
                 metadata: HashMap::new(),
+                owner_sequences: HashMap::new(),
             })),
             open_capacity: Arc::new(Semaphore::new(
                 config.limits.max_open_states.min(Semaphore::MAX_PERMITS),
             )),
-            named_attribute_capacity: Arc::new(Semaphore::new(
-                config
-                    .limits
-                    .max_named_attribute_objects
-                    .min(Semaphore::MAX_PERMITS),
-            )),
+            named_attribute_capacity: registry_capacity(
+                config.limits.max_named_attribute_objects,
+                0,
+            ),
             fh_to_object: DashMap::new(),
             object_to_fh: DashMap::new(),
             persistent_fh: DashMap::new(),

@@ -190,7 +190,7 @@ async fn test_link_creates_hard_link() {
     let _ = parse_op_header(&mut resp);
     let _ = parse_op_header(&mut resp);
     let fattr = Fattr4::decode(&mut resp).unwrap();
-    let mut vals = Bytes::from(fattr.attr_vals);
+    let mut vals = fattr.attr_vals;
     let source_fileid = u64::decode(&mut vals).unwrap();
 
     let seq_op = encode_sequence(&sessionid, 3, 0);
@@ -211,7 +211,7 @@ async fn test_link_creates_hard_link() {
     let _ = parse_op_header(&mut resp);
     let _ = parse_op_header(&mut resp);
     let fattr = Fattr4::decode(&mut resp).unwrap();
-    let mut vals = Bytes::from(fattr.attr_vals);
+    let mut vals = fattr.attr_vals;
     let target_fileid = u64::decode(&mut vals).unwrap();
 
     assert_eq!(source_fileid, target_fileid);

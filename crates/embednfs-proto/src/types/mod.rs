@@ -197,7 +197,7 @@ mod tests {
             }),
         );
         let encoded = open_none_ext.to_bytes();
-        let mut bytes = Bytes::from(encoded);
+        let mut bytes = encoded;
         assert_eq!(u32::decode(&mut bytes).unwrap(), OP_OPEN);
         assert_eq!(u32::decode(&mut bytes).unwrap(), NfsStat4::Ok as u32);
         let _ = Stateid4::decode(&mut bytes).unwrap();

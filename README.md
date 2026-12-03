@@ -248,13 +248,13 @@ renders the numeric ids directly, which is what the localhost use case wants.
 ## NFS state limits
 
 `NfsServer::builder(fs).state_limits(...)` sets the bounds on retained NFS state.
-The defaults allow 16,384 open states, 8,192 lock states, 256 ranges per lock
-state, 262,144 backend objects (including the root), and 65,536 synthetic
-named-attribute objects. Open capacity becomes available on close, lease expiry,
-or object retirement. Existing handles remain usable when the object registries
-are full. Registering more objects requires capacity. Use
-`NfsServerControl::retire_handles` when withdrawing backend handles to release
-their registry entries and any associated named-attribute state.
+The defaults allow 16,384 open states, 8,192 lock states, and 256 ranges per lock
+state. Open capacity becomes available on close, lease expiry, or object
+retirement. The backend and named-attribute handle registries are unlimited by
+default so long-running exports can keep issuing handles. An explicitly
+configured registry limit counts distinct objects over the export's lifetime.
+Use `NfsServerControl::retire_handles` when withdrawing backend handles to
+release their registry entries and associated named-attribute state.
 
 COMPOUND requests carry at most 64 operations. NFSv4.1 and v4.2 sessions may
 negotiate lower operation counts and reply sizes. NFSv4.0 replies have a 4 MiB
@@ -378,7 +378,7 @@ The integration suite exercises the full RPC path over TCP and includes raw `OPE
 
 `cargo test --workspace` also runs the small default foreign-client interoperability smoke lane through `nfs-rs`.
 
-The ignored `nfs4j` smoke and stress tests use the pinned harness from `https://github.com/PeronGH/nfs4j.git` at commit `9d433b98bf56ea6d5cf791388c9d75ad32d5d0f2`. `scripts/ensure-nfs4j-client.sh` clones or reuses `/tmp/nfs4j`, checks out that exact ref, builds `basic-client`, and prints the resulting `jar-with-dependencies` path.
+The ignored `nfs4j` smoke and stress tests use the pinned harness from `https://github.com/PeronGH/nfs4j.git` at commit `9d433b98bf56ea6d5cf791388c9d75ad32d5d0f2`. `scripts/ensure-nfs4j-client.sh` caches the harness and its Maven dependencies under `${XDG_CACHE_HOME:-$HOME/.cache}/embednfs/nfs4j`. Set `NFS4J_CACHE_DIR` to change that location. The script reuses the jar while the pinned source and the test patch stay the same.
 
 For a genuine localhost/macOS smoke test, `scripts/smoke-macos-nfs41.sh` starts `embednfsd`, mounts it with `mount_nfs` using NFSv4.0, and exercises basic create/write/read/rename/remove/rmdir behavior through the kernel client. `scripts/smoke-linux-nfs41.sh` is the Linux-client counterpart, covering the NFSv4.1 session path and the directory-delegation gate (`REQUIRE_DELEGATIONS=1`).
 

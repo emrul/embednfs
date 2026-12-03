@@ -166,7 +166,7 @@ impl XdrEncode for Compound4Res {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// Delegation grant or explanation returned by OPEN.
 pub enum OpenDelegation4 {
     /// No delegation and no additional reason.
@@ -179,7 +179,7 @@ pub enum OpenDelegation4 {
     Write(OpenWriteDelegation4),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// Successful OPEN result.
 pub struct OpenRes4 {
     /// Stateid established for the open.

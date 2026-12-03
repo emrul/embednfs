@@ -546,7 +546,7 @@ async fn test_getattr_multiple_attrs() {
     let fattr = Fattr4::decode(&mut resp).unwrap();
     assert!(fattr.attrmask.is_set(FATTR4_TYPE));
     assert!(fattr.attrmask.is_set(FATTR4_SIZE));
-    let mut vals = Bytes::from(fattr.attr_vals);
+    let mut vals = fattr.attr_vals;
     let file_type = u32::decode(&mut vals).unwrap();
     assert_eq!(file_type, NfsFtype4::Reg as u32);
     let size = u64::decode(&mut vals).unwrap();
@@ -649,7 +649,7 @@ async fn test_write_then_getattr_confirms_size() {
     assert_eq!(opnum, OP_GETATTR);
     assert_eq!(op_status, NfsStat4::Ok as u32);
     let fattr = Fattr4::decode(&mut resp).unwrap();
-    let mut vals = Bytes::from(fattr.attr_vals);
+    let mut vals = fattr.attr_vals;
     let size = u64::decode(&mut vals).unwrap();
     assert_eq!(size, 100);
 }

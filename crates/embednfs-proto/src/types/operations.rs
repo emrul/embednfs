@@ -494,7 +494,7 @@ pub struct LockuArgs4 {
     pub length: Length4,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// Description of the conflicting lock returned when a requested lock is denied.
 pub struct LockDenied4 {
     /// Starting byte offset in the file.
@@ -514,7 +514,7 @@ pub struct OpenAttrArgs4 {
     pub createdir: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// Access-control entry with a principal, permissions, and inheritance flags.
 pub struct NfsAce4 {
     /// Whether the entry allows, denies, audits, or alarms for the listed accesses.
@@ -536,7 +536,7 @@ impl XdrEncode for NfsAce4 {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// Block-based write delegation space limit.
 pub struct NfsModifiedLimit4 {
     /// Maximum number of modified blocks.
@@ -545,7 +545,7 @@ pub struct NfsModifiedLimit4 {
     pub bytes_per_block: u32,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// Upper bound on modifications under a write delegation.
 pub enum NfsSpaceLimit4 {
     /// Limit expressed as a file size in bytes.
@@ -570,7 +570,7 @@ impl XdrEncode for NfsSpaceLimit4 {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// Read delegation returned by OPEN.
 pub struct OpenReadDelegation4 {
     /// Stateid for the granted read delegation.
@@ -581,7 +581,7 @@ pub struct OpenReadDelegation4 {
     pub permissions: NfsAce4,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// Write delegation returned by OPEN.
 pub struct OpenWriteDelegation4 {
     /// Stateid for the granted write delegation.
@@ -594,7 +594,7 @@ pub struct OpenWriteDelegation4 {
     pub permissions: NfsAce4,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// Extended explanation of why OPEN returned no delegation.
 pub enum OpenNoneDelegation4 {
     /// Conflicting access prevented the grant.

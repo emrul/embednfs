@@ -477,9 +477,13 @@ pub fn encode_open_claim_previous(clientid: u64, deleg_type: u32) -> Vec<u8> {
 }
 
 pub fn encode_close(stateid: &Stateid4) -> Vec<u8> {
+    encode_close_seqid(stateid, 0)
+}
+
+pub fn encode_close_seqid(stateid: &Stateid4, seqid: u32) -> Vec<u8> {
     let mut buf = BytesMut::new();
     OP_CLOSE.encode(&mut buf);
-    0u32.encode(&mut buf);
+    seqid.encode(&mut buf);
     stateid.encode(&mut buf);
     buf.to_vec()
 }
@@ -747,10 +751,14 @@ pub fn encode_open_confirm() -> Vec<u8> {
 }
 
 pub fn encode_open_confirm_stateid(stateid: &Stateid4) -> Vec<u8> {
+    encode_open_confirm_seqid(stateid, 0)
+}
+
+pub fn encode_open_confirm_seqid(stateid: &Stateid4, seqid: u32) -> Vec<u8> {
     let mut buf = BytesMut::new();
     OP_OPEN_CONFIRM.encode(&mut buf);
     stateid.encode(&mut buf);
-    0u32.encode(&mut buf);
+    seqid.encode(&mut buf);
     buf.to_vec()
 }
 
@@ -804,6 +812,26 @@ pub fn encode_lock_new(
     lock_owner: &[u8],
     clientid: u64,
 ) -> Vec<u8> {
+    encode_lock_new_seqids(
+        locktype,
+        reclaim,
+        offset,
+        length,
+        open_stateid,
+        (lock_owner, clientid),
+        (0, 0),
+    )
+}
+
+pub fn encode_lock_new_seqids(
+    locktype: u32,
+    reclaim: bool,
+    offset: u64,
+    length: u64,
+    open_stateid: &Stateid4,
+    (lock_owner, clientid): (&[u8], u64),
+    (open_seqid, lock_seqid): (u32, u32),
+) -> Vec<u8> {
     let mut buf = BytesMut::new();
     OP_LOCK.encode(&mut buf);
     locktype.encode(&mut buf);
@@ -811,9 +839,9 @@ pub fn encode_lock_new(
     offset.encode(&mut buf);
     length.encode(&mut buf);
     true.encode(&mut buf);
-    0u32.encode(&mut buf);
+    open_seqid.encode(&mut buf);
     open_stateid.encode(&mut buf);
-    0u32.encode(&mut buf);
+    lock_seqid.encode(&mut buf);
     clientid.encode(&mut buf);
     encode_opaque(&mut buf, lock_owner);
     buf.to_vec()
@@ -826,6 +854,17 @@ pub fn encode_lock_existing(
     length: u64,
     lock_stateid: &Stateid4,
 ) -> Vec<u8> {
+    encode_lock_existing_seqid(locktype, reclaim, offset, length, lock_stateid, 0)
+}
+
+pub fn encode_lock_existing_seqid(
+    locktype: u32,
+    reclaim: bool,
+    offset: u64,
+    length: u64,
+    lock_stateid: &Stateid4,
+    seqid: u32,
+) -> Vec<u8> {
     let mut buf = BytesMut::new();
     OP_LOCK.encode(&mut buf);
     locktype.encode(&mut buf);
@@ -834,7 +873,7 @@ pub fn encode_lock_existing(
     length.encode(&mut buf);
     false.encode(&mut buf);
     lock_stateid.encode(&mut buf);
-    0u32.encode(&mut buf);
+    seqid.encode(&mut buf);
     buf.to_vec()
 }
 
@@ -856,10 +895,20 @@ pub fn encode_lockt(
 }
 
 pub fn encode_locku(locktype: u32, lock_stateid: &Stateid4, offset: u64, length: u64) -> Vec<u8> {
+    encode_locku_seqid(locktype, lock_stateid, offset, length, 0)
+}
+
+pub fn encode_locku_seqid(
+    locktype: u32,
+    lock_stateid: &Stateid4,
+    offset: u64,
+    length: u64,
+    seqid: u32,
+) -> Vec<u8> {
     let mut buf = BytesMut::new();
     OP_LOCKU.encode(&mut buf);
     locktype.encode(&mut buf);
-    0u32.encode(&mut buf);
+    seqid.encode(&mut buf);
     lock_stateid.encode(&mut buf);
     offset.encode(&mut buf);
     length.encode(&mut buf);

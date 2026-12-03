@@ -29,11 +29,16 @@ impl StateManager {
         }
     }
 
-    fn try_reserve_named_attribute(&self) -> FsResult<OwnedSemaphorePermit> {
+    fn try_reserve_named_attribute(&self) -> FsResult<Option<OwnedSemaphorePermit>> {
         self.named_attribute_capacity
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| FsError::Delay)
+            .as_ref()
+            .map(|capacity| {
+                capacity
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| FsError::Delay)
+            })
+            .transpose()
     }
 
     pub(crate) async fn reserve_named_attribute(
@@ -47,7 +52,7 @@ impl StateManager {
         if inner.metadata.contains_key(object) {
             return Ok(None);
         }
-        self.try_reserve_named_attribute().map(Some)
+        self.try_reserve_named_attribute()
     }
 
     pub(crate) async fn ensure_meta(
@@ -64,7 +69,7 @@ impl StateManager {
             return Ok(meta.attrs.clone());
         }
         let permit = match reserved {
-            Some(permit) => permit,
+            Some(permit) => Some(permit),
             None => self.try_reserve_named_attribute()?,
         };
 

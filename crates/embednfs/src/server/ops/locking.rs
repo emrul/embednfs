@@ -173,6 +173,9 @@ impl<F: FileSystem> NfsServer<F> {
         if let Err(status) = self.state.validate_lock_bounds(args.offset, args.length) {
             return NfsResop4::Lockt(status, None);
         }
+        if sequence_clientid.is_none() && self.state.renew(args.owner.clientid).await.is_err() {
+            return NfsResop4::Lockt(NfsStat4::StaleClientid, None);
+        }
         let mut owner = args.owner.clone();
         owner.clientid = sequence_clientid.unwrap_or(owner.clientid);
         match self

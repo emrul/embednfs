@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use std::time::Duration;
 
@@ -597,12 +599,11 @@ async fn test_create_waits_for_timely_delegreturn_before_mutation() {
     assert_eq!(msg_type, MsgType::Call);
     reply_to_callback(&mut holder, record).await;
 
-    match tokio::time::timeout(Duration::from_millis(50), read_record(&mut mutator)).await {
-        Ok(record) => {
-            let (early_xid, early_msg_type) = rpc_record_type(&record);
-            panic!("received {early_msg_type:?} xid {early_xid} before DELEGRETURN");
-        }
-        Err(_) => {}
+    if let Ok(record) =
+        tokio::time::timeout(Duration::from_millis(50), read_record(&mut mutator)).await
+    {
+        let (early_xid, early_msg_type) = rpc_record_type(&record);
+        panic!("received {early_msg_type:?} xid {early_xid} before DELEGRETURN");
     }
 
     write_delegreturn_call(&mut holder, 0xD1E6_E002, &holder_sessionid, &stateid).await;
@@ -690,14 +691,13 @@ async fn test_mutating_delegation_holder_recalls_other_client_only() {
     let compound = encode_compound("mutating-holder-create", &[&seq_op, &rootfh_op, &create_op]);
     write_rpc_call(&mut mutating_holder, 4, 1, &compound).await;
 
-    match tokio::time::timeout(Duration::from_millis(50), read_record(&mut mutating_holder)).await {
-        Ok(record) => {
-            let (early_xid, early_msg_type) = rpc_record_type(&record);
-            panic!(
-                "received {early_msg_type:?} xid {early_xid} on mutating holder before other client returned"
-            );
-        }
-        Err(_) => {}
+    if let Ok(record) =
+        tokio::time::timeout(Duration::from_millis(50), read_record(&mut mutating_holder)).await
+    {
+        let (early_xid, early_msg_type) = rpc_record_type(&record);
+        panic!(
+            "received {early_msg_type:?} xid {early_xid} on mutating holder before other client returned"
+        );
     }
 
     let record = tokio::time::timeout(Duration::from_secs(1), read_record(&mut other_holder))

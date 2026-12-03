@@ -18,37 +18,66 @@ pub(super) fn reply_header_size(rpc_header_size: usize, tag: &str) -> usize {
     rpc_header_size + 4 + xdr_opaque_len(tag.len()) + 4
 }
 
-pub(super) struct ReplyBudget {
-    limits: ReplyLimits,
+pub(super) struct CompoundReply<'a> {
+    wire: &'a mut BytesMut,
+    status_offset: usize,
+    count_offset: usize,
+    limits: Option<ReplyLimits>,
     oversized_response: NfsStat4,
-    used: usize,
-    scratch: BytesMut,
 }
 
-impl ReplyBudget {
-    pub(super) fn new(limits: ReplyLimits, header_size: usize) -> Self {
+impl<'a> CompoundReply<'a> {
+    pub(super) fn new(
+        wire: &'a mut BytesMut,
+        tag: &str,
+        minorversion: u32,
+        session_limits: Option<ReplyLimits>,
+    ) -> Self {
+        let status_offset = wire.len();
+        NfsStat4::Ok.encode(wire);
+        embednfs_proto::xdr::encode_opaque(wire, tag.as_bytes());
+        let count_offset = wire.len();
+        0u32.encode(wire);
+        let (limits, oversized_response) = if minorversion == 0 {
+            (
+                Some(ReplyLimits {
+                    max_response: super::MAX_LEGACY_REPLY_SIZE,
+                    max_cached: None,
+                }),
+                NfsStat4::Resource,
+            )
+        } else {
+            (session_limits, NfsStat4::RepTooBig)
+        };
         Self {
+            wire,
+            status_offset,
+            count_offset,
             limits,
-            oversized_response: NfsStat4::RepTooBig,
-            used: header_size,
-            scratch: BytesMut::new(),
+            oversized_response,
         }
     }
 
-    pub(super) fn for_v4_0(header_size: usize) -> Self {
-        let mut budget = Self::new(
-            ReplyLimits {
-                max_response: super::MAX_LEGACY_REPLY_SIZE,
-                max_cached: None,
-            },
-            header_size,
-        );
-        budget.oversized_response = NfsStat4::Resource;
-        budget
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "new writes both fixed-width fields before any operation is appended"
+    )]
+    pub(super) fn finish(self, status: NfsStat4, count: usize) {
+        self.wire[self.status_offset..self.status_offset + 4]
+            .copy_from_slice(&(status as u32).to_be_bytes());
+        self.wire[self.count_offset..self.count_offset + 4]
+            .copy_from_slice(&(count as u32).to_be_bytes());
+    }
+
+    pub(super) fn append_error(&mut self, result: &NfsResop4) {
+        result.encode(self.wire);
     }
 
     fn check_size(&self, size: usize) -> Result<(), NfsStat4> {
-        self.limits.check(size).map_err(|status| match status {
+        let Some(limits) = self.limits else {
+            return Ok(());
+        };
+        limits.check(size).map_err(|status| match status {
             NfsStat4::RepTooBig => self.oversized_response,
             other => other,
         })
@@ -86,7 +115,7 @@ impl ReplyBudget {
             }
             _ => OP_HEADER_SIZE,
         };
-        self.check_size(self.used + size + next_error)
+        self.check_size(self.wire.len() + size + next_error)
     }
 
     pub(super) fn accept_result(
@@ -94,6 +123,7 @@ impl ReplyBudget {
         result: &NfsResop4,
         next_error: usize,
     ) -> Result<(), NfsStat4> {
+        let start = self.wire.len();
         let size = match result {
             // Avoid copying large payloads just to measure their wire size.
             NfsResop4::Read(NfsStat4::Ok, Some(read)) => {
@@ -102,17 +132,25 @@ impl ReplyBudget {
             NfsResop4::Getxattr(NfsStat4::Ok, Some(value)) => {
                 OP_HEADER_SIZE + xdr_opaque_len(value.len())
             }
+            NfsResop4::Getattr(NfsStat4::Ok, Some(attrs)) => {
+                OP_HEADER_SIZE
+                    + xdr_bitmap4_len(&attrs.attrmask)
+                    + xdr_opaque_len(attrs.attr_vals.len())
+            }
             NfsResop4::Readdir(NfsStat4::Ok, Some(page)) => {
                 OP_HEADER_SIZE + 8 + readdir_resok_len(&page.entries, page.eof)
             }
             _ => {
-                self.scratch.clear();
-                result.encode(&mut self.scratch);
-                self.scratch.len()
+                result.encode(self.wire);
+                let check = self.check_size(self.wire.len() + next_error);
+                if check.is_err() {
+                    self.wire.truncate(start);
+                }
+                return check;
             }
         };
-        self.check_size(self.used + size + next_error)?;
-        self.used += size;
+        self.check_size(start + size + next_error)?;
+        result.encode(self.wire);
         Ok(())
     }
 }

@@ -468,6 +468,9 @@ impl StateManager {
 
     fn revoke_client_state(inner: &mut StateInner, clientid: Clientid4) {
         inner
+            .owner_sequences
+            .retain(|owner, _| owner.clientid != clientid);
+        inner
             .open_files
             .retain(|_, state| state.clientid != clientid);
         inner
@@ -600,13 +603,15 @@ impl StateManager {
             return Err(NfsStat4::StaleClientid);
         }
         match client.lease_state {
-            ClientLeaseState::Active { .. } => {
+            ClientLeaseState::Active { deadline } if now < deadline => {
                 client.lease_state = ClientLeaseState::Active {
                     deadline: self.lease_deadline(now),
                 };
                 Ok(())
             }
-            ClientLeaseState::Revoked { .. } => Err(NfsStat4::Expired),
+            ClientLeaseState::Active { .. } | ClientLeaseState::Revoked { .. } => {
+                Err(NfsStat4::Expired)
+            }
         }
     }
 

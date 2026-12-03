@@ -19,9 +19,9 @@ const WRITE_LT: u32 = 2;
 
 // ===== LOCK (pynfs LOCK) =====
 
-/// NFSv4.0 clients acquire, extend, and release byte-range locks without a session.
+/// NFSv4.0 clients replay OPEN and LOCK and reject a gap in the owner's sequence.
 /// Origin: macOS kernel interoperability regression found during the mounted file smoke test.
-/// RFC: RFC 7530 §§16.10 and 16.12.
+/// RFC: RFC 7530 §§9.1.7, 16.10, and 16.12.
 #[tokio::test]
 async fn test_legacy_lock_and_unlock() {
     use bytes::Bytes;
@@ -48,7 +48,7 @@ async fn test_legacy_lock_and_unlock() {
     let confirm_client = encode_setclientid_confirm(clientid, &verifier);
     let _ = legacy_call(&mut stream, 2, &[&confirm_client]).await;
 
-    let open = encode_open_create_with_clientid(
+    let open_op = encode_open_create_with_clientid(
         "file",
         clientid,
         OPEN4_SHARE_ACCESS_BOTH,
@@ -57,21 +57,55 @@ async fn test_legacy_lock_and_unlock() {
     let mut reply = legacy_call(
         &mut stream,
         3,
-        &[&encode_putrootfh(), &open, &encode_getfh()],
+        &[&encode_putrootfh(), &open_op, &encode_getfh()],
     )
     .await;
+    let replay = legacy_call(
+        &mut stream,
+        30,
+        &[&encode_putrootfh(), &open_op, &encode_getfh()],
+    )
+    .await;
+    assert_eq!(replay, reply);
     let _ = parse_op_header(&mut reply);
     let _ = parse_op_header(&mut reply);
     let open = skip_open_res(&mut reply);
     let _ = parse_op_header(&mut reply);
     let putfh = encode_putfh(&parse_getfh(&mut reply));
-    let confirm_open = encode_open_confirm_stateid(&open);
+    let confirm_open = encode_open_confirm_seqid(&open, 1);
     let mut reply = legacy_call(&mut stream, 4, &[&putfh, &confirm_open]).await;
     let _ = parse_op_header(&mut reply);
     assert_eq!(parse_op_header(&mut reply), (OP_OPEN_CONFIRM, 0));
     let open = parse_stateid(&mut reply);
 
-    let wrong_owner = encode_lock_new(WRITE_LT, false, 0, 10, &open, b"owner", clientid + 1);
+    let lockt = encode_lockt(WRITE_LT, 0, 10, clientid, b"owner");
+    let mut reply = legacy_call(&mut stream, 40, &[&putfh, &lockt]).await;
+    let _ = parse_op_header(&mut reply);
+    assert_eq!(parse_op_header(&mut reply), (OP_LOCKT, 0));
+
+    let stale_lockt = encode_lockt(WRITE_LT, 0, 10, clientid + 1, b"owner");
+    let mut reply = send_rpc(
+        &mut stream,
+        41,
+        1,
+        &encode_compound_minor("stale-lock-test", 0, &[&putfh, &stale_lockt]),
+    )
+    .await;
+    parse_rpc_reply(&mut reply);
+    assert_eq!(
+        parse_compound_header(&mut reply).0,
+        NfsStat4::StaleClientid as u32
+    );
+
+    let wrong_owner = encode_lock_new_seqids(
+        WRITE_LT,
+        false,
+        0,
+        10,
+        &open,
+        (b"owner", clientid + 1),
+        (2, 0),
+    );
     let mut reply = send_rpc(
         &mut stream,
         5,
@@ -85,19 +119,40 @@ async fn test_legacy_lock_and_unlock() {
         NfsStat4::BadStateid as u32
     );
 
-    let lock = encode_lock_new(WRITE_LT, false, 0, 10, &open, b"owner", clientid);
-    let mut reply = legacy_call(&mut stream, 6, &[&putfh, &lock]).await;
+    let lock_op =
+        encode_lock_new_seqids(WRITE_LT, false, 0, 10, &open, (b"owner", clientid), (2, 0));
+    let mut reply = legacy_call(&mut stream, 6, &[&putfh, &lock_op]).await;
+    let replay = legacy_call(&mut stream, 60, &[&putfh, &lock_op]).await;
+    assert_eq!(replay, reply);
     let _ = parse_op_header(&mut reply);
     assert_eq!(parse_op_header(&mut reply), (OP_LOCK, 0));
     let lock = parse_lock_res(&mut reply);
-    let extend = encode_lock_existing(WRITE_LT, false, 10, 10, &lock);
+    let skipped = encode_lock_existing_seqid(WRITE_LT, false, 10, 10, &lock, 3);
+    let mut reply = send_rpc(
+        &mut stream,
+        61,
+        1,
+        &encode_compound_minor("skipped-lock-seqid", 0, &[&putfh, &skipped]),
+    )
+    .await;
+    parse_rpc_reply(&mut reply);
+    assert_eq!(
+        parse_compound_header(&mut reply).0,
+        NfsStat4::BadSeqid as u32
+    );
+    let extend = encode_lock_existing_seqid(WRITE_LT, false, 10, 10, &lock, 1);
     let mut reply = legacy_call(&mut stream, 7, &[&putfh, &extend]).await;
     let _ = parse_op_header(&mut reply);
     assert_eq!(parse_op_header(&mut reply), (OP_LOCK, 0));
     let lock = parse_lock_res(&mut reply);
 
-    let unlock = encode_locku(WRITE_LT, &lock, 0, 20);
-    let _ = legacy_call(&mut stream, 8, &[&putfh, &unlock, &encode_close(&open)]).await;
+    let unlock = encode_locku_seqid(WRITE_LT, &lock, 0, 20, 2);
+    let _ = legacy_call(
+        &mut stream,
+        8,
+        &[&putfh, &unlock, &encode_close_seqid(&open, 3)],
+    )
+    .await;
 }
 
 /// Acquire a write lock on a newly opened file.

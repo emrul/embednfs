@@ -35,7 +35,7 @@ pub(crate) struct SynthMeta {
 
 pub(super) struct RegisteredSynthMeta {
     pub attrs: SynthMeta,
-    pub _permit: tokio::sync::OwnedSemaphorePermit,
+    pub _permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 #[derive(Debug, Clone)]
@@ -130,6 +130,7 @@ pub(super) struct StateInner {
     pub dir_delegations: HashMap<ServerObject, HashSet<[u8; 12]>>,
     pub client_delegations: HashMap<Clientid4, HashSet<[u8; 12]>>,
     pub metadata: HashMap<ServerObject, RegisteredSynthMeta>,
+    pub owner_sequences: super::owner_sequence::OwnerSequences,
 }
 
 #[derive(Debug)]
