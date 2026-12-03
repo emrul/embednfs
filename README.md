@@ -327,8 +327,12 @@ extension trait:
 - `GETXATTR`, `SETXATTR`, `LISTXATTRS`, `REMOVEXATTR`
 
 The NFS server admits up to 256 TCP connections and 256 outstanding RPC
-requests, with at most 64 requests per connection. The server closes a
-connection that exceeds admission capacity. NFSv4.1 and v4.2 sessions enforce
+requests, with at most 64 requests per connection. It closes new connections
+beyond that limit. When request capacity is exhausted, the server stops reading
+from the connection until a request completes, so replies already in progress
+are still delivered. A connection that is carrying delegation recalls keeps
+reading; its NFSv4.1 and v4.2 requests receive `NFS4ERR_DELAY`, except
+DELEGRETURN requests, which use reserved capacity. NFSv4.1 and v4.2 sessions enforce
 the negotiated request, reply, and cached reply sizes and COMPOUND operation
 count. The server supports up to 1,024 client records and 512 sessions, with
 up to eight sessions per client.
