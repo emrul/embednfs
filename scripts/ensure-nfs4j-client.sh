@@ -22,6 +22,17 @@ require_cmd() {
   fi
 }
 
+verify_sha256() {
+  local actual
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$1" | cut -d' ' -f1)"
+  else
+    require_cmd shasum
+    actual="$(shasum -a 256 "$1" | cut -d' ' -f1)"
+  fi
+  [[ "${actual}" == "$2" ]] || fail "checksum mismatch for $1: expected $2, got ${actual}"
+}
+
 require_cmd git
 
 if [[ -e "${NFS4J_CACHE_DIR}" && ! -d "${NFS4J_CACHE_DIR}/.git" ]]; then
@@ -112,6 +123,8 @@ XML
     oracle_je="https://download.oracle.com/maven/com/sleepycat/je/7.3.7/je-7.3.7"
     curl -fsSL --retry 2 --max-time 60 "${oracle_je}.jar" -o "${build_dir}/je.jar"
     curl -fsSL --retry 2 --max-time 60 "${oracle_je}.pom" -o "${build_dir}/je.pom"
+    verify_sha256 "${build_dir}/je.jar" df9611f6b7227ed232f747e014c9fb0ce3425b88b0a57ca1219fd2fbc37bbae6
+    verify_sha256 "${build_dir}/je.pom" 2cd39d71c7ac032853563f0785950b6c0b66cde3e7cd1f3bedf7400db7a6dc66
     mvn "${maven_options[@]}" org.apache.maven.plugins:maven-install-plugin:3.1.1:install-file \
       "-Dfile=${build_dir}/je.jar" "-DpomFile=${build_dir}/je.pom" 1>&2
   fi
