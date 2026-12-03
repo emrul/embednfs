@@ -632,9 +632,9 @@ async fn test_close_bad_stateid() {
     assert_eq!(op_status, NfsStat4::BadStateid as u32);
 }
 
-/// NFSv4.0 write OPEN_CONFIRM flow publishes one write-open and final close.
+/// NFSv4.0 write OPEN_CONFIRM flow publishes one write-open and one final close, even when CLOSE is retransmitted.
 /// Origin: regression coverage for Linux NFSv4.0 fallback lifecycle callbacks.
-/// RFC: RFC 7530 §16.18; RFC 8881 §18.2, §18.32.
+/// RFC: RFC 7530 §§9.1.9, 16.18; RFC 8881 §18.2, §18.32.
 #[tokio::test]
 async fn test_v40_open_confirm_write_close_lifecycle_hooks() {
     let counts = Arc::new(OpenLifecycleCounts::default());
@@ -739,6 +739,12 @@ async fn test_v40_open_confirm_write_close_lifecycle_hooks() {
     let close_op = encode_close_seqid(&confirmed_stateid, 2);
     let compound = encode_compound_minor("v40-close", 0, &[&putfh_op, &close_op]);
     let mut resp = send_rpc(&mut stream, 6, 1, &compound).await;
+    let replay = send_rpc(&mut stream, 7, 1, &compound).await;
+    assert_eq!(
+        replay.slice(4..),
+        resp.slice(4..),
+        "CLOSE retransmit replays"
+    );
     parse_rpc_reply(&mut resp);
     let (status, _, num_results) = parse_compound_header(&mut resp);
     assert_eq!(status, NfsStat4::Ok as u32);

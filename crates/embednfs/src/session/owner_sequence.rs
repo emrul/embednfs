@@ -114,7 +114,7 @@ impl PendingOwnerSequence {
             let Some(entry) = step.entry.as_ref() else {
                 continue;
             };
-            if entry.seqid.wrapping_add(1).max(1) == step.seqid {
+            if entry.seqid.wrapping_add(1) == step.seqid {
                 continue;
             }
             if entry.seqid != step.seqid
@@ -335,4 +335,49 @@ fn prune_idle_owners(inner: &mut StateInner) {
     inner
         .owner_sequences
         .retain(|key, sequence| Arc::strong_count(sequence) > 1 || live.contains(key));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn pending_after(last: u32, next: u32) -> PendingOwnerSequence {
+        let op = discriminant(&NfsArgop4::Close(embednfs_proto::CloseArgs4 {
+            seqid: next,
+            open_stateid: Stateid4::default(),
+        }));
+        let reply = Arc::new(OwnerReplay {
+            op,
+            caller: RequestContext::anonymous(),
+            input_fh: NfsFh4(Bytes::new()),
+            output_fh: None,
+            result: ReplayResult::Close(NfsStat4::Ok, Stateid4::default()),
+        });
+        let entry = Arc::new(Mutex::new(Some(OwnerReplayEntry { seqid: last, reply })));
+        PendingOwnerSequence {
+            steps: vec![SequenceStep {
+                seqid: next,
+                entry: entry.lock_owned().await,
+            }],
+            op,
+            caller: RequestContext::anonymous(),
+            input_fh: NfsFh4(Bytes::new()),
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_seqid_wraps_to_zero() {
+        assert!(matches!(
+            pending_after(u32::MAX, 0).await.replay(),
+            Ok(None)
+        ));
+        assert!(matches!(
+            pending_after(u32::MAX, 1).await.replay(),
+            Err(NfsStat4::BadSeqid)
+        ));
+        assert!(matches!(
+            pending_after(u32::MAX, u32::MAX).await.replay(),
+            Ok(Some(_))
+        ));
+    }
 }
