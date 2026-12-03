@@ -250,7 +250,7 @@ async fn test_create_directory_type_is_dir() {
     assert_eq!(opnum, OP_GETATTR);
     assert_eq!(op_status, NfsStat4::Ok as u32);
     let fattr = Fattr4::decode(&mut resp).unwrap();
-    let mut attr_vals = Bytes::from(fattr.attr_vals);
+    let mut attr_vals = fattr.attr_vals;
     let file_type = u32::decode(&mut attr_vals).unwrap();
     assert_eq!(file_type, NfsFtype4::Dir as u32);
 }

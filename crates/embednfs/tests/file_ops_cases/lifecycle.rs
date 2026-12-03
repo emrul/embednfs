@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

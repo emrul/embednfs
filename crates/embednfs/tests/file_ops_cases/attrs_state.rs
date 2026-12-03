@@ -96,7 +96,7 @@ async fn test_setattr_flags_round_trip() {
     assert_eq!(opnum, OP_GETATTR);
     assert_eq!(op_status, NfsStat4::Ok as u32);
     let fattr = Fattr4::decode(&mut resp).unwrap();
-    let mut vals = Bytes::from(fattr.attr_vals);
+    let mut vals = fattr.attr_vals;
     assert!(bool::decode(&mut vals).unwrap());
     assert!(bool::decode(&mut vals).unwrap());
     assert!(bool::decode(&mut vals).unwrap());
@@ -160,7 +160,7 @@ async fn test_getattr_root_is_directory() {
     assert_eq!(opnum, OP_GETATTR);
     assert_eq!(op_status, NfsStat4::Ok as u32);
     let fattr = Fattr4::decode(&mut resp).unwrap();
-    let mut vals = Bytes::from(fattr.attr_vals);
+    let mut vals = fattr.attr_vals;
     let file_type = u32::decode(&mut vals).unwrap();
     assert_eq!(file_type, NfsFtype4::Dir as u32);
     let fileid = u64::decode(&mut vals).unwrap();
@@ -192,7 +192,7 @@ async fn test_getattr_supported_attrs() {
     assert_eq!(opnum, OP_GETATTR);
     assert_eq!(op_status, NfsStat4::Ok as u32);
     let fattr = Fattr4::decode(&mut resp).unwrap();
-    let mut vals = Bytes::from(fattr.attr_vals);
+    let mut vals = fattr.attr_vals;
     let supported = Bitmap4::decode(&mut vals).unwrap();
     assert!(supported.is_set(FATTR4_TYPE));
     assert!(supported.is_set(FATTR4_SIZE));
@@ -230,7 +230,7 @@ async fn test_getattr_supported_attrs_includes_xattr_support_for_v42() {
     assert_eq!(opnum, OP_GETATTR);
     assert_eq!(op_status, NfsStat4::Ok as u32);
     let fattr = Fattr4::decode(&mut resp).unwrap();
-    let mut vals = Bytes::from(fattr.attr_vals);
+    let mut vals = fattr.attr_vals;
     let supported = Bitmap4::decode(&mut vals).unwrap();
     assert!(supported.is_set(FATTR4_XATTR_SUPPORT));
 }
@@ -266,7 +266,7 @@ async fn test_getattr_file_size() {
     assert_eq!(opnum, OP_GETATTR);
     assert_eq!(op_status, NfsStat4::Ok as u32);
     let fattr = Fattr4::decode(&mut resp).unwrap();
-    let mut vals = Bytes::from(fattr.attr_vals);
+    let mut vals = fattr.attr_vals;
     let size = u64::decode(&mut vals).unwrap();
     assert_eq!(size, 10);
 }
@@ -492,7 +492,7 @@ async fn test_setattr_truncate_file() {
     assert_eq!(opnum, OP_GETATTR);
     assert_eq!(op_status, NfsStat4::Ok as u32);
     let fattr = Fattr4::decode(&mut resp).unwrap();
-    let mut vals = Bytes::from(fattr.attr_vals);
+    let mut vals = fattr.attr_vals;
     let size = u64::decode(&mut vals).unwrap();
     assert_eq!(size, 5);
 }

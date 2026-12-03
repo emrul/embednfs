@@ -753,30 +753,6 @@ fn reject_unsafe_relative(path: &Path) -> FsResult<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_server_identity_is_stable_for_same_root_and_listen() {
-        let first = default_server_identity(Path::new("/tmp/embednfs-root"), "127.0.0.1:2049");
-        let second = default_server_identity(Path::new("/tmp/embednfs-root"), "127.0.0.1:2049");
-
-        assert_eq!(first.owner_major_id(), second.owner_major_id());
-        assert_eq!(first.owner_minor_id(), second.owner_minor_id());
-        assert_eq!(first.scope(), second.scope());
-    }
-
-    #[test]
-    fn default_server_identity_differs_for_different_listen_addresses() {
-        let first = default_server_identity(Path::new("/tmp/embednfs-root"), "127.0.0.1:2049");
-        let second = default_server_identity(Path::new("/tmp/embednfs-root"), "127.0.0.1:2050");
-
-        assert_ne!(first.owner_major_id(), second.owner_major_id());
-        assert_ne!(first.scope(), second.scope());
-    }
-}
-
 fn c_path(path: &Path) -> FsResult<std::ffi::CString> {
     std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| FsError::InvalidInput)
 }
@@ -849,5 +825,29 @@ fn map_io_error(err: std::io::Error) -> FsError {
         std::io::ErrorKind::FileTooLarge => FsError::FileTooLarge,
         std::io::ErrorKind::StorageFull => FsError::NoSpace,
         _ => FsError::Io,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_server_identity_is_stable_for_same_root_and_listen() {
+        let first = default_server_identity(Path::new("/tmp/embednfs-root"), "127.0.0.1:2049");
+        let second = default_server_identity(Path::new("/tmp/embednfs-root"), "127.0.0.1:2049");
+
+        assert_eq!(first.owner_major_id(), second.owner_major_id());
+        assert_eq!(first.owner_minor_id(), second.owner_minor_id());
+        assert_eq!(first.scope(), second.scope());
+    }
+
+    #[test]
+    fn default_server_identity_differs_for_different_listen_addresses() {
+        let first = default_server_identity(Path::new("/tmp/embednfs-root"), "127.0.0.1:2049");
+        let second = default_server_identity(Path::new("/tmp/embednfs-root"), "127.0.0.1:2050");
+
+        assert_ne!(first.owner_major_id(), second.owner_major_id());
+        assert_ne!(first.scope(), second.scope());
     }
 }

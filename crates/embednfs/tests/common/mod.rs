@@ -2,7 +2,13 @@
 //!
 //! Provides server setup, XDR encoding helpers, and response parsing utilities
 //! so that individual test modules stay focused on test logic.
-#![allow(dead_code, unused_imports, unreachable_pub)]
+#![cfg(test)]
+#![allow(
+    dead_code,
+    unused_imports,
+    unreachable_pub,
+    reason = "each integration target uses a different subset of the shared helpers"
+)]
 
 mod access_fs;
 mod attr_bits;

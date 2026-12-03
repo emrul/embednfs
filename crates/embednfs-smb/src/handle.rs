@@ -305,7 +305,7 @@ mod tests {
         let breaks = Arc::new(AtomicUsize::new(0));
         let count = breaks.clone();
         let registration = grant.subscribe(Arc::new(move || {
-            count.fetch_add(1, Ordering::Relaxed);
+            let _ = count.fetch_add(1, Ordering::Relaxed);
         }));
         let alias = fs.lookup(&context, &root, "alias").await?;
         let publication = fs
@@ -318,14 +318,15 @@ mod tests {
             open.cache_admission(),
             smb_server::CacheAdmission::Unavailable
         ));
-        fs.write(
-            &context,
-            &alias,
-            0,
-            Bytes::from_static(b"new"),
-            WriteStability::FileSync,
-        )
-        .await?;
+        let _ = fs
+            .write(
+                &context,
+                &alias,
+                0,
+                Bytes::from_static(b"new"),
+                WriteStability::FileSync,
+            )
+            .await?;
         assert_eq!(breaks.load(Ordering::Relaxed), 1);
         assert_eq!(open.read(0, 3).await?.as_ref(), b"new");
         drop(publication);

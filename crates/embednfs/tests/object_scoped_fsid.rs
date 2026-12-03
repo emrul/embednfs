@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod common;
 
 use std::sync::{Arc, Mutex};
@@ -274,7 +276,7 @@ async fn getattr_fattr_bits(
 fn decode_fsid_and_space_total(fattr: &Fattr4) -> (FsId, u64) {
     assert!(fattr.attrmask.is_set(FATTR4_FSID));
     assert!(fattr.attrmask.is_set(FATTR4_SPACE_TOTAL));
-    let mut vals = Bytes::from(fattr.attr_vals.clone());
+    let mut vals = fattr.attr_vals.clone();
     let fsid = Fsid4::decode(&mut vals).unwrap();
     let space_total = u64::decode(&mut vals).unwrap();
     (
@@ -394,7 +396,7 @@ async fn test_readdir_uses_entry_fsid_with_inline_attrs() {
     let fsids: Vec<_> = entries
         .iter()
         .map(|(_, name, fattr)| {
-            let mut vals = Bytes::from(fattr.attr_vals.clone());
+            let mut vals = fattr.attr_vals.clone();
             let fsid = Fsid4::decode(&mut vals).unwrap();
             (name.as_str(), fsid.major, fsid.minor)
         })
@@ -414,7 +416,7 @@ async fn test_readdir_uses_entry_fsid_with_fallback_attrs() {
     let fsids: Vec<_> = entries
         .iter()
         .map(|(_, name, fattr)| {
-            let mut vals = Bytes::from(fattr.attr_vals.clone());
+            let mut vals = fattr.attr_vals.clone();
             let fsid = Fsid4::decode(&mut vals).unwrap();
             (name.as_str(), fsid.major, fsid.minor)
         })
@@ -434,7 +436,7 @@ async fn test_stats_are_fetched_only_for_requested_objects() {
     let totals: Vec<_> = entries
         .iter()
         .map(|(_, name, fattr)| {
-            let mut vals = Bytes::from(fattr.attr_vals.clone());
+            let mut vals = fattr.attr_vals.clone();
             (name.as_str(), u64::decode(&mut vals).unwrap())
         })
         .collect();

@@ -60,7 +60,8 @@ async fn external_publication_after_cancel() {
                 ready.send(()).unwrap();
                 proceed.await.unwrap();
                 let ctx = RequestContext::anonymous();
-                fs.create(&ctx, &root, "published", directory())
+                let _ = fs
+                    .create(&ctx, &root, "published", directory())
                     .await
                     .unwrap();
                 let version = fs.getattr(&ctx, &root).await.unwrap().change;
@@ -166,7 +167,7 @@ async fn cancelling_reservation_does_not_stop_pending_recalls() {
 async fn remove_holds_reservation_during_backend_apply() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let inner = MemFs::new();
-        inner
+        let _ = inner
             .create(
                 &RequestContext::anonymous(),
                 &inner.root(),
@@ -219,7 +220,7 @@ async fn callback_identifies_grant_before_compound_reply() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let inner = MemFs::new();
         let root = inner.root();
-        inner
+        let _ = inner
             .create(&RequestContext::anonymous(), &root, "victim", directory())
             .await
             .unwrap();

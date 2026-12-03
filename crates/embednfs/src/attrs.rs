@@ -642,7 +642,7 @@ mod tests {
             minorversion: 1,
         };
         let fattr = encode_fattr4(&attr, &request, &fh, &ctx);
-        let mut src = bytes::Bytes::from(fattr.attr_vals);
+        let mut src = fattr.attr_vals;
 
         assert_eq!(u32::decode(&mut src).unwrap(), 0o644);
     }
